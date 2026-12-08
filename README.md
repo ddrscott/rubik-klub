@@ -1,4 +1,4 @@
-Live at https://askscottpierce.com/rubik
+Live at https://askscottpierce.com/rubik-klub
 
 # Stash & Righty
 
@@ -117,7 +117,7 @@ the price of using only a few recipes.
   outside request is the Fredoka font from Google Fonts, which falls back to
   a rounded system font.
 - All paths are relative so it can be served at a subpath
-  (`askscottpierce.com/rubik`).
+  (`askscottpierce.com/rubik-klub`).
 - The cube model and solver are pure JS with no DOM, tested with `node --test`.
   `tests/index.js` imports the test files so `node --test tests/` works on
   Node 22.
@@ -159,16 +159,20 @@ node --test tests/   # cube model and solver tests
 ## Deploy
 
 It's an assets-only Cloudflare Worker named `rubik`, attached to the
-`askscottpierce.com/rubik` and `askscottpierce.com/rubik/*` zone routes, with no
-workers.dev URL. `scripts/deploy.sh` runs the tests, copies the site into
-`.deploy/rubik/` (so file path equals URL path), and runs `wrangler deploy`.
+`askscottpierce.com/rubik-klub` and `askscottpierce.com/rubik-klub/*` zone
+routes, with no workers.dev URL. `scripts/deploy.sh` runs the tests, copies the site into
+`.deploy/rubik-klub/` (so file path equals URL path), and runs `wrangler deploy`.
 
 ```sh
 ./scripts/deploy.sh
 ```
 
-The `/rubik` prefix is hard-coded in only two places: `wrangler.jsonc` and
+The `/rubik-klub` prefix is hard-coded in only two places: `wrangler.jsonc` and
 `scripts/deploy.sh`. The app itself uses relative paths only. Its localStorage
 keys start with `rubik-` because the origin is shared with other apps.
 Analytics: Cloudflare Web Analytics is injected zone-wide, and Plausible is
 tagged in `index.html`.
+
+## License
+
+MIT. See `LICENSE`.

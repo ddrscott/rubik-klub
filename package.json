@@ -1,5 +1,6 @@
 {
-  "name": "rubik",
+  "name": "rubik-klub",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

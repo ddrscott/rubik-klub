@@ -1,10 +1,10 @@
 {
-  // Assets-only Worker: the static site is copied into .deploy/rubik/ so file path equals URL path.
+  // Assets-only Worker: the static site is copied into .deploy/rubik-klub/ so file path equals URL path.
   "name": "rubik",
   "compatibility_date": "2026-12-01",
   "routes": [
-    { "pattern": "askscottpierce.com/rubik", "zone_name": "askscottpierce.com" },
-    { "pattern": "askscottpierce.com/rubik/*", "zone_name": "askscottpierce.com" }
+    { "pattern": "askscottpierce.com/rubik-klub", "zone_name": "askscottpierce.com" },
+    { "pattern": "askscottpierce.com/rubik-klub/*", "zone_name": "askscottpierce.com" }
   ],
   "workers_dev": false,
   "preview_urls": false,
