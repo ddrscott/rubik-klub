@@ -136,6 +136,52 @@ nav a.here { background: var(--y); border-color: var(--ink); }
 .tool:hover { background: var(--soft); }
 .tool[aria-pressed="true"] { background: var(--spot); color: #fff; }
 .drag-tip { position: absolute; left: 0; right: 0; bottom: 6px; margin: 0; text-align: center; font-size: .8rem; color: var(--muted); pointer-events: none; }
+/* The little cube: drag it to look around, tap it to reset. It mirrors the camera. */
+.gizmo { position: absolute; right: 10px; bottom: 10px; width: 76px; padding: 7px 0 3px; display: flex; flex-direction: column; align-items: center; gap: 3px; background: rgba(255, 255, 255, .92); border: 2.5px solid var(--ink); border-radius: 18px; box-shadow: 0 3px 0 var(--ink); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; font: 600 .72rem var(--font); color: var(--ink); text-transform: uppercase; letter-spacing: .08em; }
+.gizmo:active { cursor: grabbing; background: var(--soft); }
+.gizmo-scene { width: 48px; height: 46px; display: grid; place-items: center; perspective: 240px; pointer-events: none; }
+.gizmo-cube { position: relative; width: 28px; height: 28px; transform-style: preserve-3d; transform: rotateX(-27.5deg) rotateY(-35.5deg); }
+.gizmo-cube i { position: absolute; inset: 0; border: 2px solid var(--ink); border-radius: 4px; background: #fff; }
+.gz-front { transform: translateZ(14px); }
+.gz-back { transform: rotateY(180deg) translateZ(14px); }
+.gz-right { transform: rotateY(90deg) translateZ(14px); }
+.gz-left { transform: rotateY(-90deg) translateZ(14px); }
+.gz-top { transform: rotateX(90deg) translateZ(14px); }
+.gz-bottom { transform: rotateX(-90deg) translateZ(14px); }
+.gizmo-label { pointer-events: none; }
+@media (pointer: coarse) {
+  .gizmo { width: 86px; padding-top: 9px; }
+  .gizmo-scene { width: 58px; height: 54px; }
+  .gizmo-cube { width: 34px; height: 34px; }
+  .gz-front { transform: translateZ(17px); }
+  .gz-back { transform: rotateY(180deg) translateZ(17px); }
+  .gz-right { transform: rotateY(90deg) translateZ(17px); }
+  .gz-left { transform: rotateY(-90deg) translateZ(17px); }
+  .gz-top { transform: rotateX(90deg) translateZ(17px); }
+  .gz-bottom { transform: rotateX(-90deg) translateZ(17px); }
+}
+/* "Righty!" The name of what your hands just did. */
+.hand-pop { position: absolute; left: 50%; top: 48px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; text-align: center; white-space: nowrap; z-index: 2; }
+.hand-pop[hidden] { display: none; }
+.hand-pop b { font-size: 1.35rem; font-weight: 700; line-height: 1.5; background: color-mix(in srgb, var(--c, #fff) 55%, #fff); border: 3px solid var(--ink); border-radius: 999px; padding: 0 .75em; box-shadow: 0 4px 0 var(--ink); transform: rotate(-3deg); }
+.hand-pop.big b { font-size: 2.1rem; }
+.hand-pop small { background: var(--ink); color: #fff; border-radius: 999px; padding: 1px 12px; font-size: .82rem; font-weight: 600; }
+.hand-pop.go { animation: hand-pop 1.5s both; }
+.hand-pop.big.go { animation-duration: 2.4s; }
+@keyframes hand-pop {
+  0% { opacity: 0; transform: translateX(-50%) scale(.3); }
+  10% { opacity: 1; transform: translateX(-50%) scale(1.14); }
+  18% { transform: translateX(-50%) scale(1); }
+  82% { opacity: 1; transform: translateX(-50%); }
+  100% { opacity: 0; transform: translateX(-50%) translateY(-14px); }
+}
+/* The one-time "drag a row" tip. Only its button takes taps, so drags pass through. */
+.hand-tip { position: absolute; left: 10px; top: 46px; max-width: min(380px, calc(100% - 150px)); display: flex; align-items: center; gap: 8px; background: #fff3a6; border: 2.5px solid var(--ink); border-radius: 14px; padding: 6px 8px 6px 10px; font-size: .9rem; font-weight: 500; line-height: 1.25; box-shadow: 0 3px 0 var(--ink); pointer-events: none; z-index: 1; }
+.hand-tip .prompt { font-size: 1.3rem; animation: wiggle .7s ease-in-out infinite alternate; }
+.hand-tip .tool { pointer-events: auto; flex: none; min-height: 36px; padding: 2px 14px; font-size: .9rem; background: var(--ink); color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  .hand-pop.go, .hand-tip .prompt { animation: none; }
+}
 .stage-side { grid-area: side; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .stage-side .coach { margin: 0; }
 .net-box { background: var(--card); border: 3px solid var(--ink); border-radius: var(--r-lg); padding: 8px 10px; }
@@ -166,6 +212,13 @@ nav a.here { background: var(--y); border-color: var(--ink); }
 .gbtn:active, .gbtn.pressed { transform: translateY(4px); box-shadow: 0 1px 0 var(--ink); }
 .gbtn.pointed { outline: 5px solid var(--spot); outline-offset: 2px; animation: wiggle .7s ease-in-out infinite alternate; }
 @keyframes wiggle { from { transform: rotate(-1.2deg); } to { transform: rotate(1.2deg); } }
+/* The buttons are the backup now: hands on the cube come first. */
+.pad-or { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; margin: 0 0 -4px; font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.pad-or::before, .pad-or::after { content: ''; flex: 1; border-top: 2px dashed #d9cfb8; }
+.pad .gbtn { min-height: 66px; border-width: 2.5px; box-shadow: 0 3px 0 var(--ink); font-size: 1rem; background: color-mix(in srgb, var(--c, #fff) 14%, #fff); }
+.pad .gbtn:hover { background: color-mix(in srgb, var(--c, #fff) 32%, #fff); }
+.pad .gbtn:active, .pad .gbtn.pressed { transform: translateY(2px); }
+.pad .fbtn { border-width: 2.5px; box-shadow: 0 3px 0 var(--ink); }
 .gbtn.undo { --c: #cfc8bb; grid-template-columns: auto 1fr; grid-template-areas: 'hand name'; }
 .undo-icon { grid-area: hand; font-weight: 700; font-size: 2rem; width: 44px; text-align: center; line-height: 1; }
 .facepad { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
@@ -308,7 +361,12 @@ nav a.here { background: var(--y); border-color: var(--ink); }
   .rtext { min-width: 0; }
   .top .options { max-width: 100%; flex-wrap: wrap; justify-content: center; border-radius: 22px; }
   .cheat-steps li > div { min-width: 0; }
-  .cube-tools { flex-direction: row; top: auto; bottom: 8px; right: 8px; left: 8px; justify-content: center; }
+  .cube-tools { flex-direction: row; top: auto; bottom: 8px; right: auto; left: 8px; justify-content: flex-start; }
+  .tool { min-height: 34px; padding: 2px 12px; }
+  .gizmo { right: 8px; bottom: 8px; }
+  .hand-tip { left: 8px; right: 8px; top: 42px; max-width: none; }
+  .hand-pop { top: 44px; }
+  .hand-pop.big b { font-size: 1.7rem; }
   .facepad { grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .fbtn { font-size: .88rem; }
   .cheat-steps li { align-items: flex-start; }

@@ -5,9 +5,9 @@
 // can swap it in place. Pages that build text on the fly redraw on onVoice().
 
 import './diag.js'; // first, so it catches errors from everything below
-import { solved, apply, same, parse, randomScramble, validate, pieceStickers, isSolved, COLOR_HEX, COLOR_NAMES, pieceAt } from './cube.js';
+import { solved, apply, same, parse, inverse, randomScramble, validate, pieceStickers, isSolved, COLOR_HEX, COLOR_NAMES, pieceAt } from './cube.js';
 import { solve, toUnits, practiceState, stepDone, STEPS } from './solver.js';
-import { GESTURES, turnWords, gestureFor } from './gestures.js';
+import { GESTURES, turnWords, gestureFor, quarters, hintAt } from './gestures.js';
 import { Stage, gestureButton } from './stage.js';
 import { LESSONS, KEEP_LIT } from './lessons.js';
 import { isoSVG, netSVG } from './pics.js';
@@ -69,6 +69,20 @@ function options() {
   $('#sound').addEventListener('click', () => { sound.setOn(!sound.on); icon(); });
   $('#volume').addEventListener('input', (e) => sound.setVol(e.target.value / 100));
   $('#volume').addEventListener('change', () => sound.turn('U', 120));
+}
+
+// Middle-slice drags can carry the centers off the up-down axis, and the solver
+// only knows cubes with yellow on top. `lost` remembers the turns made since it
+// last understood the cube, so the coach can point the way back one at a time.
+function trackLost(lost, moves) {
+  for (const m of parse(moves)) {
+    if (lost.length && m === inverse(lost[lost.length - 1])) lost.pop(); else lost.push(m);
+  }
+}
+// How many turns of `seq` take `from` to `state`? -1 when it is off the path.
+function progress(from, seq, state) {
+  for (let k = 0; k <= seq.length; k++) if (same(apply(from, seq.slice(0, k)), state)) return k;
+  return -1;
 }
 
 let cleanup = null;
@@ -171,6 +185,8 @@ function toy() {
     $('.toy-meter').classList.toggle('home', count > 0 && count % 6 === 0);
     film();
   };
+  // The arrow on the cube shows the next turn of the move, wherever the hands are in it.
+  const arrow = () => stage.hint(stage.nextByHand(GESTURES[which].moves), null);
   const reset = () => {
     count = 0;
     start = messy ? apply(S, randomScramble(20)) : S;
@@ -178,13 +194,20 @@ function toy() {
     stage = new Stage($('#toy-stage'), {
       state: start, pad: [which],
       onMove: (st, info) => {
-        count = Math.max(0, count + (info.undo ? -1 : 1));
-        if (!info.undo && count && count % 6 === 0) { store.earn('toy'); setTimeout(() => sound.fanfare(), 700); }
+        // A button press is a whole move. A dragged turn is one piece of it, so
+        // the count waits until the hands have finished the move being practiced.
+        let step = 1;
+        if (info.undo) step = info.hand && info.gesture !== which ? 0 : -1;
+        else if (info.hand) step = info.named?.id === which ? 1 : 0;
+        count = Math.max(0, count + step);
+        if (step > 0 && count % 6 === 0) { store.earn('toy'); setTimeout(() => sound.fanfare(), 700); }
         paint();
+        arrow();
       },
     });
     stage.setSpot({ focus: [watch()], dim: true, trail: GESTURES[which].moves });
     paint();
+    arrow();
   };
   const onClick = (e) => {
     const b = e.target.closest('[data-toy]');
@@ -232,17 +255,25 @@ function lesson(arg) {
       <p class="pager">${n > 1 ? `<a class="btn" href="#/lesson/${n - 1}">← ${LESSONS[n - 1].name}</a>` : '<a class="btn" href="#/toy">← Righty Toy</a>'} ${n < 7 ? `<a class="btn" href="#/lesson/${n + 1}">${LESSONS[n + 1].name} →</a>` : el('a', 'lesson.tosolve.short', undefined, 'class="btn" href="#/solve"')}</p>
     </section>`;
 
-  let plan = [], ptr = 0, coachOn = false, won = false;
+  // plan[ptr] is the move the coach wants next. `part` counts how many of its
+  // quarter turns the hands have already made, starting from the cube in `from`.
+  let plan = [], ptr = 0, part = 0, from = S, coachOn = false, won = false;
+  const lost = [];
   const stage = new Stage($('#p-stage'), {
     state: S, pad: L.pad, faces: !!L.faces,
     onMove: (st, info) => {
-      const next = plan[ptr];
-      if (!info.undo && next && same(apply(info.before, next.moves), st.state)) ptr++;
-      else replan();
+      const seq = plan[ptr] ? quarters(plan[ptr].moves) : [];
+      const k = seq.length ? progress(from, seq, st.state) : -1;
+      if (k === seq.length) { ptr++; part = 0; from = st.state; }
+      else if (k >= 0) part = k;
+      else replan(info);
       update();
     },
   });
-  const replan = () => { plan = toUnits(solve(stage.state)); ptr = 0; };
+  const replan = (info) => {
+    ptr = 0; part = 0; from = stage.state;
+    try { plan = toUnits(solve(stage.state)); lost.length = 0; } catch { plan = []; if (info) trackLost(lost, info.moves); }
+  };
   const allDone = () => [1, 2, 3, 4, 5, 6, 7].slice(0, n).every((k) => stepDone(stage.state, k)) && (n < 7 || isSolved(stage.state));
   // Safe to call any time, including when the voice changes: it only redraws.
   const update = () => {
@@ -260,8 +291,14 @@ function lesson(arg) {
     }
     if (done) {
       stage.setSpot({});
-      stage.point(null);
+      stage.hint(null);
       stage.coachEl.innerHTML = coach(span(n === 7 ? 'lesson.done7' : 'lesson.done'));
+      return;
+    }
+    if (lost.length) {
+      stage.setSpot({});
+      stage.hint(inverse(lost[lost.length - 1]), null);
+      stage.coachEl.innerHTML = coach(span('hand.tipped'));
       return;
     }
     stage.setSpot({
@@ -269,7 +306,8 @@ function lesson(arg) {
       home: c && (unit.i === 0 || c.kind !== 'turn-cube') ? c.home : [],
       trail: coachOn && c ? unit.moves : null,
     });
-    stage.point(coachOn && unit ? unit.moves : null);
+    // The coach shows the next turn as an arrow on the cube; the button is the backup.
+    if (coachOn && unit) stage.hint(hintAt(unit.moves, part), unit.moves); else stage.hint(null);
     stage.coachEl.innerHTML = coachOn && c
       ? coach(`${c.step < n ? `<em>${t('lesson.earlier', { step: STEPS[c.step].name })}</em><br>` : ''}${esc(say(c))}<div class="say-chip">${chunkChip({ ...c, units: c.units.slice(unit.i) })}</div>`)
       : coach(span('lesson.idle'));
@@ -278,6 +316,7 @@ function lesson(arg) {
     let s;
     do { s = practiceState(apply(S, randomScramble(25, Math.random, 'URFDLB')), n); } while (stepDone(s, n));
     won = false;
+    lost.length = 0;
     $('#p-done').hidden = true;
     stage.reset(s);
     replan();
@@ -292,7 +331,7 @@ function lesson(arg) {
     b.textContent = t(b.dataset.t);
     update();
   };
-  $('#p-do').onclick = () => { if (plan[ptr] && !won) stage.do(plan[ptr].moves); };
+  $('#p-do').onclick = () => { if (plan[ptr] && !won) stage.do(part ? quarters(plan[ptr].moves).slice(part).join(' ') : plan[ptr].moves); };
   const off = onVoice(update);
   round();
   return () => { off(); stage.dispose(); };
@@ -318,10 +357,34 @@ function solvePage() {
       <div id="s-stage"></div>
     </section>`;
   let chunks = [], idx = 0, playing = false, busy = false, startState = S, timer = null, scramble = '', gen = 0, mine = false;
+  // `part` is how many quarter turns of the current chunk were already made by dragging
+  // the cube, starting from the cube in `from`.
+  let part = 0, from = S;
+  const lost = [];
   const stage = new Stage($('#s-stage'), {
     state: S, pad: [],
     keys: { ArrowRight: () => { stop(); next(); }, ArrowLeft: () => back(), ' ': () => toggle() },
+    onMove: (st, info) => { if (info.hand) byHand(info); },
   });
+  // The user turned the cube themselves. On the path, it counts. Off the path,
+  // solve again from wherever they ended up.
+  const byHand = (info) => {
+    stop();
+    const c = chunks[idx], seq = c && !lost.length ? quarters(c.moves) : [];
+    const k = seq.length ? progress(from, seq, stage.state) : -1;
+    if (k === seq.length) {
+      idx++; part = 0; from = stage.state;
+      if (!chunks[idx] || chunks[idx].step > c.step) sound.fanfare();
+    } else if (k >= 0) part = k;
+    else {
+      try {
+        chunks = solve(stage.state);
+        gen++; busy = false; idx = 0; part = 0; lost.length = 0;
+        startState = from = stage.state;
+      } catch { trackLost(lost, info.moves); }
+    }
+    show();
+  };
 
   // Redraws everything that depends on where we are. Safe to call on a voice change.
   const show = () => {
@@ -330,25 +393,36 @@ function solvePage() {
     $('#steps').innerHTML = STEPS.slice(1).map((s) => `<li class="${s.n < step ? 'past' : s.n === step ? 'now' : ''}"><button type="button" data-step="${s.n}"><span>${s.n}</span>${s.name}</button></li>`).join('');
     $('#s-where').textContent = chunks.length ? t('solve.where', { i: Math.min(idx + 1, chunks.length), n: chunks.length }) : '';
     $('#s-play').textContent = t(playing ? 'solve.pause' : 'solve.play');
-    $('#s-back').disabled = idx === 0;
-    $('#s-next').disabled = idx >= chunks.length;
+    $('#s-back').disabled = (idx === 0 && !part) || lost.length > 0;
+    $('#s-next').disabled = idx >= chunks.length || lost.length > 0;
+    $('#s-play').disabled = lost.length > 0;
+    if (lost.length) {
+      stage.setSpot({});
+      stage.hint(inverse(lost[lost.length - 1]), null);
+      stage.coachEl.innerHTML = coach(span('hand.tipped'));
+      return;
+    }
     if (!c) {
       stage.setSpot({});
+      stage.hint(null);
       stage.coachEl.innerHTML = coach(chunks.length ? `${t('solve.solved')} ${star(true, 'pop')}` : t('solve.already'));
       return;
     }
     stage.setSpot({ focus: c.focus, home: c.home, lit: KEEP_LIT[c.step], dim: true, trail: c.units[0] });
+    // Show the next turn as an arrow on the cube, so you can make it yourself.
+    stage.hint(hintAt(c.moves, part), null);
     stage.coachEl.innerHTML = coach(`<span class="say-step">${t('solve.step', { n: c.step, name: STEPS[c.step].name })}</span>${esc(say(c))}<div class="say-chip">${chunkChip(c)}</div>`);
   };
   const speed = () => parseFloat($('#s-speed').value);
   async function next() {
-    if (busy || idx >= chunks.length) return;
+    if (busy || lost.length || idx >= chunks.length) return;
     busy = true;
     const c = chunks[idx], g = gen;
     stage.setSpot({ focus: c.focus, home: c.home, lit: KEEP_LIT[c.step], dim: true, trail: null });
-    await stage.do(c.moves, { ms: 300 / speed() });
+    stage.hint(null);
+    await stage.do(part ? quarters(c.moves).slice(part).join(' ') : c.moves, { ms: 300 / speed() });
     if (g !== gen) return;
-    idx++;
+    idx++; part = 0; from = stage.state;
     busy = false;
     // A little fanfare each time a step is finished.
     if (!chunks[idx] || chunks[idx].step > c.step) sound.fanfare();
@@ -358,20 +432,22 @@ function solvePage() {
     }
   }
   async function back() {
-    if (busy || idx === 0) return;
+    if (busy || lost.length || (idx === 0 && !part)) return;
     stop();
     busy = true;
     const g = gen;
-    await stage.rewind(chunks[idx - 1].moves);
+    // Part way into a move by hand: back only takes those turns away.
+    await stage.rewind(part ? quarters(chunks[idx].moves).slice(0, part).join(' ') : chunks[idx - 1].moves);
     if (g !== gen) return;
-    idx--;
+    if (part) part = 0; else idx--;
+    from = stage.state;
     busy = false;
     show();
   }
   const stop = () => { playing = false; clearTimeout(timer); };
   function toggle() {
     if (playing) { stop(); show(); return; }
-    if (idx >= chunks.length) return;
+    if (lost.length || idx >= chunks.length) return;
     playing = true;
     show();
     next();
@@ -384,6 +460,7 @@ function solvePage() {
     if (idx < 0) idx = chunks.length;
     let s = startState;
     for (const c of chunks.slice(0, idx)) s = apply(s, c.moves);
+    part = 0; from = s; lost.length = 0;
     stage.reset(s);
     show();
   };
@@ -406,7 +483,7 @@ function solvePage() {
     stop();
     gen++;
     mine = yours;
-    startState = state; chunks = solve(state); idx = 0; busy = false;
+    startState = from = state; chunks = solve(state); idx = 0; part = 0; busy = false; lost.length = 0;
     stage.reset(state);
     drawScramble();
     show();

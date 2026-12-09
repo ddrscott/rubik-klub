@@ -72,10 +72,15 @@ the price of using only a few recipes.
 
 ## Features
 
-- 3D cube you can spin, synced with an unrolled 2D net.
+- 3D cube you turn with your hands, synced with an unrolled 2D net. See
+  "Hands on the cube" below.
 - Spotlight, ghost home slots, and path trails showing where a piece travels
   during a gesture.
-- Gesture buttons with hand cartoons, plus keyboard shortcuts.
+- When your own drags spell out a named move, the app says so ("Righty!").
+  That's the bridge from hands to vocabulary.
+- Hints are arrows on the cube showing where to drag, not a button to find.
+- Gesture buttons with hand cartoons, plus keyboard shortcuts. They sit under
+  an "or tap a move" divider, as the backup to dragging.
 - Practice: a fresh scramble, solved automatically up to the step you're on,
   so you only practice the step you're learning.
 - Solve along: scramble your real cube with the app's scramble (or enter its
@@ -95,6 +100,58 @@ the price of using only a few recipes.
   a finished step or badge gets a fanfare, and undo boops. It's all made with
   the Web Audio API, so there are no audio files. Sound starts on the first
   tap or key press, because browsers require that.
+
+### Hands on the cube
+
+A real cube doesn't have buttons, so the cube on screen works like one.
+
+| Do this | And this happens |
+|---------|------------------|
+| Drag a sticker in a line | Its row or column turns. A middle sticker turns the middle slice (M, E, S). |
+| Swirl around a face | That face spins. |
+| Drag the ring under the cube | The whole cube turns (Turn cube, `y`). |
+| Drag the little cube in the corner, or empty space, or two fingers anywhere | The camera moves. Nothing on the cube changes. Tap the little cube to put the camera back. |
+
+Whatever you grab follows your finger, then snaps to the nearest quarter turn
+when you let go, with the click landing as it seats. A dragged turn is a real
+move: it goes through `Stage.do()` like a button press, so practice, undo, the
+net, the spotlight and Solve Along all see it. The camera is kept apart from
+Turn cube on purpose, because the lessons depend on "white on the bottom, the
+face toward you is FRONT".
+
+All the deciding happens in `js/dragmap.js`, which has no DOM and no three.js
+in it (`tests/dragmap.test.js` feeds it made-up pointer paths). The numbers
+live in `TUNING` at the top of that file:
+
+- **Nothing happens** until the pointer has moved 8 px (mouse) or 12 px (touch).
+- **Straight drag.** The drag is compared with the face's two directions as
+  they look on screen, and the closer one wins. The axis is face normal x drag
+  direction, and the cubie under the finger picks the layer. Two cubie-widths
+  of drag is a quarter turn. Come back to where you started and it lets go, so
+  you can push off another way.
+- **Swirl.** A drag turns into a face spin once it has swept 40 degrees around
+  the face's center, is at least 0.6 cubie-widths long, bulges away from the
+  center, and is clearly not a line: either it strays 0.2 cubie-widths from its
+  own chord, or it strays 0.08 and stays closer to a circle than to a line. A
+  tidy swirl switches after about 45 degrees and a sloppy, off-center one after
+  60 to 75. A line through the middle of a face sweeps 180 degrees without
+  being a circle, so passing within 0.3 of the center starts the count over.
+  Until the switch, the row under the finger follows along and then drops back.
+- **Letting go.** It snaps to the nearest quarter turn, so less than half a
+  quarter springs back. A flick (2.5 quarter turns a second or faster, with at
+  least 0.12 of a turn made) is worth an extra 0.4, which is how a short quick
+  swipe still turns the layer.
+
+Two things worth knowing:
+
+- Whole-cube turns can't be made by dragging a sticker, which is why the
+  turntable ring exists. Without it a lesson can't be finished by hand.
+- A middle slice (M or S) carries the centers off the up-down axis, and the
+  solver only knows cubes with yellow on top. Lessons and Solve Along notice,
+  say so, and point an arrow at the turn that puts it back.
+
+The first visit shows a one-time tip about all this, remembered in
+`rubik-drag-tip`.
 
 ### Keyboard
 
@@ -119,8 +176,8 @@ the price of using only a few recipes.
 - All paths are relative so it can be served at a subpath
   (`askscottpierce.com/rubik-klub`).
 - The cube model and solver are pure JS with no DOM, tested with `node --test`.
-  `tests/index.js` imports the test files so `node --test tests/` works on
-  Node 22.
+  So is the drag-to-move mapping. `tests/index.js` imports the test files so
+  `node --test tests/` works on Node 22.
 - Visual identity: an after-school cube club, not the usual terminal look.
   Warm cream paper, chunky rounded type (Fredoka), the six cube colors as the
   palette, sticker and badge labels, gold stars. Hot pink `#FF3DAE` marks the
@@ -131,7 +188,8 @@ the price of using only a few recipes.
   `sayKey` and `vars`, and the page turns that into words. A test checks that
   every line the solver can say exists in all three voices.
 - localStorage keys all start with `rubik-`, because the site shares its
-  origin with other apps: `rubik-voice`, `rubik-sound`, `rubik-stars`.
+  origin with other apps: `rubik-voice`, `rubik-sound`, `rubik-stars`,
+  `rubik-drag-tip`.
 
 ### Files
 
@@ -139,13 +197,14 @@ the price of using only a few recipes.
 |------|------------|
 | `js/cube.js` | Cube model: moves, parsing, pieces, scrambles, validation. No DOM. |
 | `js/solver.js` | Beginner solver that only uses the lesson recipes. No DOM. |
-| `js/gestures.js` | The named moves and their keys. |
+| `js/gestures.js` | The named moves and their keys, and spotting them in turns made by hand. |
+| `js/dragmap.js` | Pointer path to move: straight drag, swirl, turntable, and where hint arrows go. No DOM. |
 | `js/voices.js` | The strings table, three voices. |
 | `js/i18n.js` | Current voice, `t()`, and in-place refresh. |
 | `js/sound.js` | Web Audio sound effects. |
-| `js/cube3d.js` | Three.js cube: animated turns, spotlight, trails. |
+| `js/cube3d.js` | Three.js cube: animated turns, dragging, hint arrows, turntable, spotlight, trails. |
 | `js/pics.js`, `js/hands.js` | SVG cube pictures and hand cartoons. |
-| `js/stage.js` | Cube + net + coach bubble + gesture pad, used by every page. |
+| `js/stage.js` | Cube + net + coach bubble + camera gizmo + gesture pad, used by every page. |
 | `js/lessons.js` | The seven lessons. |
 | `js/app.js` | Router and pages. |
 
@@ -153,7 +212,7 @@ the price of using only a few recipes.
 
 ```sh
 python3 -m http.server 5317   # then open http://localhost:5317/
-node --test tests/   # cube model and solver tests
+node --test tests/   # cube model, solver and drag-mapping tests
 ```
 
 ## Phones
@@ -162,7 +221,9 @@ The renderer follows the recipe that fixed blank three.js canvases on Scott's
 Android phone (Vivaldi): no MSAA and a default GPU request on touch devices, a
 capped pixel ratio, a guard against 0 x 0 layout boxes, context-loss handling,
 and `color-scheme: light dark` on the root so forced dark mode leaves the
-canvas alone. If the cube still won't draw on a phone, open
+canvas alone. Touch is a first-class input: everything is pointer events, and
+`touch-action: none` is only on the canvas and the little camera cube, so a
+swipe anywhere else still scrolls the page. If the cube still won't draw on a phone, open
 `https://askscottpierce.com/rubik-klub/?diag=1` and screenshot the panel at
 the bottom: GPU, canvas sizes, draw calls, and errors (`js/diag.js`).
 

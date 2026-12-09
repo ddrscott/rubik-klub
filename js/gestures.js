@@ -36,3 +36,41 @@ export function gestureFor(moves) {
   for (const g of Object.values(GESTURES)) if (g.moves === moves) return g;
   return null;
 }
+
+// ---- Moves made by hand (dragging the cube) ---------------------------------
+// `log` is the list of single turns the user just made, oldest first. Everything
+// here is compared in quarter turns, so a U2 made as two pushes still counts,
+// and so does the first half of one.
+export const quarters = (moves) => (Array.isArray(moves) ? moves : moves.split(' ')).flatMap((m) => (m.endsWith('2') ? [m[0], m[0]] : [m]));
+const SEQS = Object.values(GESTURES)
+  .map((g) => ({ g, seq: quarters(g.moves) }))
+  .sort((a, b) => b.seq.length - a.seq.length);
+const endsWith = (log, seq, n = seq.length) => n <= log.length && seq.slice(0, n).every((m, i) => log[log.length - n + i] === m);
+
+// How many quarter turns into `moves` the hand already is: 2 after "R U" for a Righty.
+export function handProgress(log, moves) {
+  const seq = quarters(moves), q = quarters(log);
+  for (let n = Math.min(seq.length - 1, q.length); n > 0; n--) if (endsWith(q, seq, n)) return n;
+  return 0;
+}
+
+// The arrow to show when `n` quarter turns of `moves` are done: the next turn,
+// whole if it hasn't been started ("U2") and single if it is half made ("U").
+export function hintAt(moves, n) {
+  for (const m of moves.split(' ')) {
+    const size = m.endsWith('2') ? 2 : 1;
+    if (n < size) return n ? m[0] : m;
+    n -= size;
+  }
+  return null;
+}
+
+// Did the last turn finish a named move? Returns the gesture or null. A lone
+// top turn is a Stash, unless it is the middle of something bigger.
+export function spotGesture(log) {
+  const q = quarters(log);
+  for (const { g, seq } of SEQS) if (seq.length > 1 && endsWith(q, seq)) return g;
+  if (SEQS.some(({ g, seq }) => seq.length > 1 && handProgress(log, g.moves) >= 2)) return null;
+  for (const { g, seq } of SEQS) if (seq.length === 1 && endsWith(q, seq)) return g;
+  return null;
+}

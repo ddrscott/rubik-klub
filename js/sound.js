@@ -112,6 +112,14 @@ export const sound = {
     tone({ at: now + 0.09, dur: 0.5, from: 1760, gain: 0.16, type: 'triangle' });
   },
 
+  // The user's own hands just spelled out a named move.
+  named() {
+    if (!ready()) return;
+    const now = ctx.currentTime + 0.02;
+    tone({ at: now, dur: 0.12, from: 783.99, gain: 0.14, type: 'triangle' });
+    tone({ at: now + 0.08, dur: 0.3, from: 1174.66, gain: 0.15, type: 'triangle' });
+  },
+
   // A step, lesson or badge.
   fanfare() {
     if (!ready()) return;

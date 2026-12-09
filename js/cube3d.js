@@ -1,12 +1,22 @@
 // The 3D cube. Stickers are recolored from the cube state after every turn,
 // so the picture can never drift away from the model.
+//
+// Hands: drag a sticker in a line to turn its slice, swirl on a face to spin
+// it (js/dragmap.js decides which). Dragging empty space, or two fingers
+// anywhere, moves the camera. The cube sits on a turntable ring; dragging the
+// ring turns the whole cube (y). Whatever is grabbed follows the finger, and on
+// release it snaps and the move is handed to onHand so it goes through the same
+// path as a button press.
 
 import * as THREE from 'three';
 import { diag } from './diag.js';
+import { Drag, TableDrag, TABLE, pickSticker, pickTable, hintFor } from './dragmap.js';
 import { STICKERS, MOVE_DEFS, inLayer, move as applyMove, parse, COLOR_HEX, pieceStickers, slotStickers, findPiece } from './cube.js';
 
 export const SPOT = '#FF3DAE'; // the highlighter color. Not a cube color on purpose.
 const BODY = 0x23212b;
+const INK = 0x2b2a33;
+const QUARTER = Math.PI / 2;
 const GRAY = new THREE.Color('#bdb6aa');
 
 function roundedSquare(size, r) {
@@ -50,10 +60,49 @@ export function piecePath(state, pieceId, moves, samples = 7) {
   return moved ? pts : [];
 }
 
+// ---- "Drag here" arrows ------------------------------------------------------
+// Flat shapes drawn in a face's own plane: x and y run along the face, z is out.
+function flat(tris) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(tris.flatMap(([x, y]) => [x, y, 0]), 3));
+  return g;
+}
+// A straight arrow from (-len/2, 0) to (len/2, 0). `fat` grows it into its own outline.
+function lineArrow(len, heads, fat = 0) {
+  const w = 0.1 + fat, hw = 0.3 + fat * 1.6, hl = 0.42, h = len / 2;
+  const tris = [[-h - fat, -w], [h - hl, -w], [h - hl, w], [-h - fat, -w], [h - hl, w], [-h - fat, w]];
+  for (let k = 0; k < heads; k++) {
+    const x = h - k * 0.36;
+    tris.push([x - hl - fat, -hw], [x + fat * 1.8, 0], [x - hl - fat, hw]);
+  }
+  return flat(tris);
+}
+// An arrow bent around the origin from angle a0 to a1 at radius r.
+function arcArrow(r, a0, a1, heads, fat = 0) {
+  const w = 0.1 + fat, hw = 0.3 + fat * 1.6, s = Math.sign(a1 - a0), hl = 0.42 / r;
+  const tris = [], n = 40, end = a1 - s * hl, begin = a0 - (s * fat) / r;
+  const pt = (rad, a) => [rad * Math.cos(a), rad * Math.sin(a)];
+  for (let i = 0; i < n; i++) {
+    const p = begin + ((end - begin) * i) / n, q = begin + ((end - begin) * (i + 1)) / n;
+    tris.push(pt(r - w, p), pt(r + w, p), pt(r + w, q), pt(r - w, p), pt(r + w, q), pt(r - w, q));
+  }
+  for (let k = 0; k < heads; k++) {
+    const a = a1 - s * k * (0.36 / r);
+    tris.push(pt(r - hw, a - s * hl - (s * fat) / r), pt(r + hw, a - s * hl - (s * fat) / r), pt(r, a + (s * fat * 1.8) / r));
+  }
+  return flat(tris);
+}
+
 export class Cube3D {
-  constructor(el, { state, yaw = 0.62, pitch = 0.48, labels = true, zoom = 1, onTurn = null } = {}) {
+  constructor(el, { state, yaw = 0.62, pitch = 0.48, labels = true, zoom = 1, onTurn = null, onHand = null, onView = null, hands = true } = {}) {
     this.el = el;
     this.onTurn = onTurn; // called as each turn starts animating: (move, ms)
+    this.onHand = onHand; // called when a drag commits a move: (move). The listener is expected to play() it.
+    this.onView = onView; // called when the camera moves: (yaw, pitch)
+    this.hands = hands;
+    this.grab = null; // the drag in progress, if it started on a sticker
+    this.handoff = null;
+    this.hint = { move: null, key: '', group: null };
     this.state = state.slice();
     this.home = { yaw, pitch };
     this.yaw = yaw; this.pitch = pitch; this.zoom = zoom;
@@ -159,10 +208,40 @@ export class Cube3D {
       document.fonts?.ready.then(() => { tex.needsUpdate = true; });
     }
 
-    this.trail = new THREE.Group();
-    this.scene.add(this.trail);
+    // The turntable under the cube. Four-way symmetric, so snapping it back
+    // after a quarter turn doesn't show.
+    const tableTex = canvasTexture(512, 512, (c, w) => {
+      const px = w / (TABLE.outer * 2 + 0.2), mid = w / 2;
+      c.translate(mid, mid);
+      c.beginPath(); c.arc(0, 0, TABLE.outer * px, 0, Math.PI * 2); c.arc(0, 0, TABLE.inner * px, 0, Math.PI * 2, true);
+      c.fillStyle = '#f6ead0'; c.fill('evenodd');
+      c.strokeStyle = '#2b2a33'; c.lineWidth = 5;
+      for (const r of [TABLE.outer, TABLE.inner]) { c.beginPath(); c.arc(0, 0, r * px - (r === TABLE.outer ? 3 : -3), 0, Math.PI * 2); c.stroke(); }
+      // Little chevrons pointing both ways round, so it reads as something you spin.
+      const r = ((TABLE.outer + TABLE.inner) / 2) * px;
+      c.lineWidth = 7; c.lineCap = 'round'; c.lineJoin = 'round';
+      for (let q = 0; q < 4; q++) {
+        c.save(); c.rotate((q * Math.PI) / 2 + Math.PI / 4); c.translate(0, r);
+        for (const d of [-1, 1]) { c.beginPath(); c.moveTo(d * 18, -11); c.lineTo(d * 31, 0); c.lineTo(d * 18, 11); c.stroke(); }
+        c.beginPath(); c.arc(0, 0, 4, 0, Math.PI * 2); c.fillStyle = '#2b2a33'; c.fill();
+        c.restore();
+      }
+    });
+    const size = TABLE.outer * 2 + 0.2;
+    this.table = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: tableTex, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide }));
+    this.table.rotation.x = -Math.PI / 2;
+    this.table.position.y = TABLE.y;
+    this.tableSpin = new THREE.Group(); // turns with the cube while a y move is under way
+    this.tableSpin.add(this.table);
+    this.table.visible = hands;
+    this.scene.add(this.tableSpin);
 
-    this.#orbit(renderer.domElement);
+    this.trail = new THREE.Group();
+    this.hintBox = new THREE.Group();
+    this.scene.add(this.trail, this.hintBox);
+    this.ray = new THREE.Raycaster();
+
+    this.#pointers(renderer.domElement);
     this.ro = new ResizeObserver(() => this.#resize());
     this.ro.observe(el);
     this.#resize();
@@ -187,7 +266,7 @@ export class Cube3D {
     this.renderer.domElement.remove();
   }
 
-  get busy() { return !!this.current || this.queue.length > 0; }
+  get busy() { return !!this.current || !!this.grab || this.queue.length > 0; }
 
   // Jump straight to a state. Drops anything still animating.
   setState(state) {
@@ -200,8 +279,15 @@ export class Cube3D {
   play(moves, { ms = 230 } = {}) {
     const list = parse(moves);
     if (!list.length) return Promise.resolve();
+    // A button press beats a half-finished drag.
+    if (this.grab) this.#dropGrab();
     return new Promise((done) => {
-      list.forEach((m, i) => this.queue.push({ m, ms, done: i === list.length - 1 ? done : null }));
+      list.forEach((m, i) => {
+        const item = { m, ms, done: i === list.length - 1 ? done : null };
+        // The move a drag just let go of: carry on from where the finger left the layer.
+        if (i === 0 && this.handoff?.m === m) { Object.assign(item, { hand: true, from: this.handoff.from, to: this.handoff.to }); this.handoff = null; }
+        this.queue.push(item);
+      });
     });
   }
 
@@ -213,53 +299,110 @@ export class Cube3D {
     else { this.spot = s; this.#recolor(); }
   }
 
+  // Show a "drag here" arrow for one move ("R'", "F2", "y"), or null for none.
+  // Like the spotlight, it waits behind any moves still playing.
+  setHint(move) {
+    if (this.busy) this.queue.push({ hint: move || null });
+    else this.hint.move = move || null;
+  }
+
+  // Swing the camera by a drag of (dx, dy) pixels.
+  orbitBy(dx, dy, k = 0.009) {
+    this.target = null;
+    this.yaw -= dx * k;
+    this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch + dy * k));
+  }
+
   resetView() { this.target = { ...this.home }; }
   peekUnder() { this.target = { yaw: this.home.yaw, pitch: this.pitch < 0 ? this.home.pitch : -0.55 }; }
 
   #flush() {
     if (this.current) this.#finish(false);
-    for (const q of this.queue) { if (q.spot) this.spot = q.spot; q.done?.(); }
+    for (const q of this.queue) { if (q.spot) this.spot = q.spot; if ('hint' in q) this.hint.move = q.hint; q.done?.(); }
     this.queue = [];
+    this.grab = null;
+    this.handoff = null;
+    this.#emptyPivot();
   }
 
-  #start(item) {
-    const m = item.m, def = MOVE_DEFS[m[0]];
-    const group = [...this.cubies.values()].filter((c) => inLayer(m[0], c.userData.pos));
-    for (const c of group) this.pivot.add(c);
-    const hurry = 1 + Math.min(this.queue.length, 12) * 0.25;
-    const dur = (item.ms * (Math.abs(amount(m)) === 2 ? 1.5 : 1)) / hurry / this.speed;
-    this.current = { ...item, group, axis: new THREE.Vector3(...def.axis), angle: (-Math.PI / 2) * amount(m), t0: null, dur };
-    this.onTurn?.(m, dur);
-  }
-
-  #finish(recolor = true) {
-    const cur = this.current;
+  // Put every cubie the pivot is holding back in its slot, unturned.
+  #emptyPivot() {
     this.pivot.quaternion.identity();
-    for (const c of cur.group) {
+    for (const c of [...this.pivot.children]) {
       this.root.add(c);
       c.position.set(...c.userData.pos);
       c.quaternion.identity();
     }
-    this.state = applyMove(this.state, cur.m);
+  }
+
+  #layer(base) {
+    const group = [...this.cubies.values()].filter((c) => inLayer(base, c.userData.pos));
+    for (const c of group) this.pivot.add(c);
+    return group;
+  }
+
+  // item is { m, ms } for a played move, plus { hand, from, to } when a drag
+  // let go of it part way, or { back, base, from, to } for a drag springing
+  // back without making a move. Angles are pivot angles in radians.
+  #start(item, quiet = false) {
+    const base = item.back ? item.base : item.m[0], def = MOVE_DEFS[base];
+    const group = this.#layer(base);
+    const from = item.from ?? 0, to = item.to ?? -QUARTER * amount(item.m);
+    let dur;
+    if (item.hand || item.back) dur = Math.max(70, Math.min(260, (170 * Math.abs(to - from)) / QUARTER));
+    else {
+      const hurry = 1 + Math.min(this.queue.length, 12) * 0.25;
+      dur = (item.ms * (Math.abs(amount(item.m)) === 2 ? 1.5 : 1)) / hurry / this.speed;
+    }
+    this.current = { ...item, group, axis: new THREE.Vector3(...def.axis), from, angle: to, t0: null, dur };
+    // A snap is short, so the click lands as the layer seats.
+    if (!item.back && !quiet) this.onTurn?.(item.m, dur);
+  }
+
+  #finish(recolor = true) {
+    const cur = this.current;
+    this.#emptyPivot();
+    if (cur.m) this.state = applyMove(this.state, cur.m);
     this.current = null;
     if (recolor) this.#recolor();
     cur.done?.();
   }
 
+  // Finish snapping layers right now, so a new drag can start on a cube at
+  // rest. Says no if a played move (a button, the solve-along) is still going.
+  #settle() {
+    const items = [this.current, ...this.queue].filter(Boolean);
+    if (items.some((q) => q.m && !q.hand)) return false;
+    if (this.current) this.#finish(false);
+    while (this.queue.length) {
+      const item = this.queue.shift();
+      if (item.spot) this.spot = item.spot;
+      else if ('hint' in item) this.hint.move = item.hint;
+      else { this.#start(item, true); this.#finish(false); }
+    }
+    if (items.length) this.#recolor();
+    return true;
+  }
+
   #tick(t) {
-    while (!this.current && this.queue.length) {
+    while (!this.current && !this.grab && this.queue.length) {
       const item = this.queue.shift();
       if (item.spot) { this.spot = item.spot; this.#recolor(); continue; }
+      if ('hint' in item) { this.hint.move = item.hint; continue; }
       this.#start(item);
     }
     if (this.current) {
       const cur = this.current;
       cur.t0 ??= t;
       const p = Math.min(1, (t - cur.t0) / cur.dur);
-      const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
-      this.pivot.quaternion.setFromAxisAngle(cur.axis, cur.angle * e);
+      // Played moves ease in and out. A layer let go by a finger is already moving, so it only eases out.
+      const e = cur.hand || cur.back ? 1 - Math.pow(1 - p, 3) : p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      this.pivot.quaternion.setFromAxisAngle(cur.axis, cur.from + (cur.angle - cur.from) * e);
       if (p >= 1) this.#finish();
     }
+    // The turntable rides along with a whole-cube turn, then is back where it began.
+    const turning = this.current ? (this.current.back ? this.current.base : this.current.m[0]) : this.grab?.base;
+    if (turning === 'y') this.tableSpin.quaternion.copy(this.pivot.quaternion); else this.tableSpin.quaternion.identity();
     if (this.target) {
       this.yaw += (this.target.yaw - this.yaw) * 0.18;
       this.pitch += (this.target.pitch - this.pitch) * 0.18;
@@ -275,7 +418,85 @@ export class Cube3D {
     const r = 13.5 / this.zoom, cp = Math.cos(this.pitch);
     this.camera.position.set(r * Math.sin(this.yaw) * cp, r * Math.sin(this.pitch), r * Math.cos(this.yaw) * cp);
     this.camera.lookAt(0, -0.1, 0);
+    if (this.onView && (this.seenYaw !== this.yaw || this.seenPitch !== this.pitch)) {
+      this.seenYaw = this.yaw; this.seenPitch = this.pitch;
+      this.onView(this.yaw, this.pitch);
+    }
+    this.#drawHint(t);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  // The arrow sits on whichever face you can see best, so it is rebuilt when
+  // the move changes or the camera swings round to another face.
+  #drawHint(t) {
+    const h = this.hint;
+    const spec = h.move ? hintFor(h.move, this.camera.position.toArray()) : null;
+    const key = spec ? `${h.move}|${spec.kind}|${spec.normal}|${spec.kind === 'ring' ? Math.round(this.yaw * 4) : ''}` : '';
+    if (key !== h.key) {
+      h.key = key;
+      for (const o of [...this.hintBox.children]) { o.geometry.dispose(); o.children[0].material.dispose(); this.hintBox.remove(o); }
+      h.dot = null;
+      if (spec) this.#buildHint(spec);
+    }
+    if (!h.dot) return;
+    // A finger-sized dot runs along the arrow, over and over.
+    const p = ((t ?? 0) % 1700) / 1250;
+    const on = p <= 1;
+    h.dot.visible = h.rim.visible = on;
+    if (!on) return;
+    const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+    const [x, y] = h.along(e);
+    const fade = Math.min(1, p * 5, (1 - p) * 5);
+    for (const o of [h.dot, h.rim]) { o.position.set(x, y, o.position.z); o.material.opacity = fade; }
+  }
+
+  #buildHint(spec) {
+    const h = this.hint;
+    const n = new THREE.Vector3(...spec.normal);
+    const heads = spec.twice ? 2 : 1;
+    let xdir, origin, shapes, along;
+    if (spec.kind === 'line') {
+      xdir = new THREE.Vector3(...spec.dir);
+      origin = new THREE.Vector3(...spec.from).add(new THREE.Vector3(...spec.to)).multiplyScalar(0.5).addScaledVector(n, 0.5);
+      shapes = (fat) => lineArrow(2.5, heads, fat);
+      along = (e) => [-1.1 + 1.9 * e, 0];
+    } else {
+      // Any in-plane x will do; the arc is drawn by angle. Turn > 0 is clockwise from outside.
+      const i = spec.normal.findIndex((v) => v !== 0);
+      const u = [0, 0, 0]; u[(i + 1) % 3] = 1;
+      xdir = new THREE.Vector3(...u);
+      const ring = spec.kind === 'ring';
+      const table = ring && spec.normal[1] === 1;
+      const r = table ? (TABLE.inner + TABLE.outer) / 2 : ring ? 1.9 : 0.98;
+      // A whole-cube turn is drawn on the turntable, on the camera's side.
+      origin = table ? new THREE.Vector3(0, TABLE.y, 0) : n.clone().multiplyScalar(ring ? 2.1 : 1.5);
+      const ydir = n.clone().cross(xdir);
+      const cam = this.camera.position;
+      const mid = ring ? Math.atan2(cam.dot(ydir), cam.dot(xdir)) : Math.PI / 2;
+      const half = ring ? 0.62 : 2.2;
+      const a0 = mid + spec.turn * half, a1 = mid - spec.turn * half;
+      shapes = (fat) => arcArrow(r, a0, a1, heads, fat);
+      along = (e) => { const a = a0 + (a1 - a0) * 0.9 * e; return [r * Math.cos(a), r * Math.sin(a)]; };
+    }
+    const basis = new THREE.Matrix4().makeBasis(xdir, n.clone().cross(xdir), n);
+    const add = (geo, color, z, order, opacity = 1) => {
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity }));
+      const holder = new THREE.Group();
+      mesh.position.z = z;
+      mesh.renderOrder = order;
+      // Each mesh rides in the face's frame: local x/y on the face, z out of it.
+      holder.add(mesh);
+      holder.quaternion.setFromRotationMatrix(basis);
+      holder.position.copy(origin);
+      holder.geometry = geo; // so clearing the box can dispose it
+      this.hintBox.add(holder);
+      return mesh;
+    };
+    add(shapes(0.07), 0xffffff, 0.05, 6);
+    add(shapes(0), INK, 0.06, 7);
+    h.rim = add(new THREE.CircleGeometry(0.3, 28), INK, 0.07, 8);
+    h.dot = add(new THREE.CircleGeometry(0.22, 28), SPOT, 0.08, 9);
+    h.along = along;
   }
 
   #recolor() {
@@ -328,18 +549,102 @@ export class Cube3D {
     this.camera.updateProjectionMatrix();
   }
 
-  #orbit(dom) {
-    let last = null;
-    dom.addEventListener('pointerdown', (e) => { last = [e.clientX, e.clientY]; dom.setPointerCapture(e.pointerId); this.target = null; });
-    dom.addEventListener('pointermove', (e) => {
-      if (!last) return;
-      this.yaw -= (e.clientX - last[0]) * 0.009;
-      this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch + (e.clientY - last[1]) * 0.009));
-      last = [e.clientX, e.clientY];
+  #pick(x, y) {
+    const [w, h] = this.size ?? [0, 0];
+    if (!w || !h) return null;
+    this.ray.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, 1 - (y / h) * 2), this.camera);
+    return pickSticker(this.ray.ray.origin.toArray(), this.ray.ray.direction.toArray());
+  }
+
+  #table(x, y) {
+    const [w, h] = this.size ?? [0, 0];
+    if (!w || !h) return null;
+    this.ray.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, 1 - (y / h) * 2), this.camera);
+    return pickTable(this.ray.ray.origin.toArray(), this.ray.ray.direction.toArray());
+  }
+
+  // Let go of a drag without making a move, instantly.
+  #dropGrab() {
+    this.grab = null;
+    if (!this.current) this.#emptyPivot();
+  }
+
+  #dragTo(x, y, t) {
+    const g = this.grab;
+    let r;
+    if (g.table) {
+      // The turntable: follow the angle under the finger once it has really moved.
+      const at = this.#table(x, y);
+      if (!at || (!g.base && Math.hypot(x - g.start[0], y - g.start[1]) < g.slop)) return;
+      r = g.drag.move(at.angle, t);
+    } else r = g.drag.move(x, y, t);
+    if (r.base !== g.base) {
+      // The drag changed its mind (nothing -> slice, or slice -> face spin): swap layers.
+      this.#emptyPivot();
+      g.base = r.base;
+      if (r.base) { this.#layer(r.base); g.axis = new THREE.Vector3(...MOVE_DEFS[r.base].axis); }
+    }
+    if (g.base) this.pivot.quaternion.setFromAxisAngle(g.axis, -r.turn * QUARTER);
+  }
+
+  // The finger lifted: snap to the nearest quarter turn and report the move.
+  #release(t, cancelled) {
+    const g = this.grab;
+    this.grab = null;
+    const r = g.drag.end(t);
+    if (!r.base) return;
+    const from = -r.turn * QUARTER;
+    if (r.move && !cancelled) {
+      this.handoff = { m: r.move, from, to: -r.to * QUARTER };
+      if (this.onHand) this.onHand(r.move, r.mode); else this.play(r.move);
+      if (!this.handoff) return;
+      this.handoff = null; // nobody played it, so it springs back
+    }
+    this.queue.unshift({ back: true, base: r.base, from, to: r.move || cancelled ? 0 : -r.to * QUARTER });
+  }
+
+  #pointers(dom) {
+    const pts = new Map(); // pointers that are down -> where they were last
+    let mode = null; // 'orbit' (camera) or 'grab' (a sticker)
+    const local = (e) => { const r = dom.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    dom.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      try { dom.setPointerCapture(e.pointerId); } catch { /* a pointer that is already gone */ }
+      this.target = null;
+      // Two fingers anywhere move the camera, even if the first one grabbed a sticker.
+      if (pts.size > 1) { if (this.grab) this.#dropGrab(); mode = 'orbit'; return; }
+      const [x, y] = local(e);
+      const hit = this.hands ? this.#pick(x, y) : null;
+      const slop = e.pointerType === 'mouse' ? 8 : 12;
+      // Not on the cube? The turntable ring is the next thing to grab, with a
+      // little extra room round it for thumbs. Anything else is the camera.
+      const ring = this.hands && !hit ? this.#table(x, y) : null;
+      const onRing = ring && ring.r > TABLE.inner - 0.1 && ring.r < TABLE.outer + 0.3;
+      if (!hit && !onRing) { mode = 'orbit'; return; }
+      mode = null;
+      if (!this.#settle()) return; // a played move is mid-turn: wait for it
+      if (hit) {
+        const v = new THREE.Vector3(), [w, h] = this.size;
+        const project = (p) => { v.set(p[0], p[1], p[2]).project(this.camera); return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h]; };
+        this.grab = { id: e.pointerId, base: null, drag: new Drag({ pos: hit.pos, normal: hit.normal, project, x, y, t: e.timeStamp, tuning: { slop } }) };
+      } else this.grab = { id: e.pointerId, base: null, table: true, start: [x, y], slop, drag: new TableDrag({ angle: ring.angle, t: e.timeStamp }) };
+      mode = 'grab';
     });
-    const up = () => { last = null; };
+    dom.addEventListener('pointermove', (e) => {
+      const last = pts.get(e.pointerId);
+      if (!last) return;
+      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (mode === 'orbit') this.orbitBy((e.clientX - last[0]) / pts.size, (e.clientY - last[1]) / pts.size);
+      else if (mode === 'grab' && this.grab?.id === e.pointerId) this.#dragTo(...local(e), e.timeStamp);
+    });
+    const up = (e) => {
+      if (!pts.delete(e.pointerId)) return;
+      if (this.grab?.id === e.pointerId) this.#release(e.timeStamp, e.type === 'pointercancel');
+      if (!pts.size) mode = null;
+    };
     dom.addEventListener('pointerup', up);
     dom.addEventListener('pointercancel', up);
-    dom.addEventListener('dblclick', () => this.resetView());
+    dom.addEventListener('dblclick', (e) => { if (!this.hands || !this.#pick(...local(e))) this.resetView(); });
   }
 }
