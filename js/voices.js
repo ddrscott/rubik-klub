@@ -69,14 +69,14 @@ export const STRINGS = {
   'stage.under.tip': ['Tip the cube to see the bottom', 'Tilt it so you can see the bottom', 'Tilt it to check the bottom'],
   'stage.gizmo': ['look', 'look', 'look'],
   'stage.gizmo.tip': ['Drag this little cube to look around. Tap it to put the camera back.', 'Drag this lil cube to look around. Tap it to put the camera back.', 'Drag the mini cube to look around. Tap it to reset the camera.'],
-  'stage.drag': ['Drag a row · twist a center · spin the ring', 'Drag a row · twist a center · spin the ring', 'Drag a row · twist a center · spin the ring'],
+  'stage.drag': ['Drag a row · twist a center', 'Drag a row · twist a center', 'Drag a row · twist a center'],
   'pad.or': ['or tap a move', 'or just tap a move', 'or tap a move'],
 
   // ---- Turning the cube by hand ----
   'hand.tip': [
-    'Drag a row to turn it. Grab a center and twist to spin a face. Spin the ring underneath to turn the whole cube. Drag the little cube to look around.',
-    'Drag a row to turn it. Grab a center and twist to spin a face. Spin the ring underneath to turn the whole cube. Drag the lil cube to look around. No buttons needed.',
-    'Drag a row to turn it. Grab a center and twist to spin a face. Spin the ring underneath to turn the whole cube. Drag the mini cube to look around.',
+    'Drag a row to turn it. Grab a center and twist to spin a face. Drag the little cube to look around.',
+    'Drag a row to turn it. Grab a center and twist to spin a face. Drag the lil cube to look around. No buttons needed.',
+    'Drag a row to turn it. Grab a center and twist to spin a face. Drag the mini cube to look around.',
   ],
   'hand.tip.ok': ['Got it', 'Bet', 'Got it'],
   'hand.pop': ['{name}!', '{name}!', '{name}!'],

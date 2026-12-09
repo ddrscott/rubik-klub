@@ -114,7 +114,7 @@ row before every spin.)
 | Drag any sticker except a center | Its row or column turns. Never a face spin, however much the thumb arcs. A middle edge sticker turns the middle slice (M, E, S). |
 | Grab a center sticker and circle | That face spins. The center is a twist knob, marked with a faint ring that lights up under the mouse or a finger. |
 | Twist two fingers on a face (touch) | That face spins. |
-| Drag the ring under the cube | The whole cube turns (Turn cube, `y`). |
+| Tap Turn cube ← / → | The whole cube turns (`y`). There's no drag for this: a turntable ring under the cube made the picture too busy. |
 | Drag the little cube in the corner, or empty space, or slide two fingers | The camera moves. Nothing on the cube changes. Tap the little cube to put the camera back. |
 
 Every face can be turned with a plain row drag, the way you'd grip a real
@@ -156,8 +156,9 @@ live in `TUNING` at the top of that file:
 
 Two things worth knowing:
 
-- Whole-cube turns can't be made by dragging a sticker, which is why the
-  turntable ring exists. Without it a lesson can't be finished by hand.
+- Whole-cube turns can't be made by dragging a sticker, so they stay on the
+  Turn cube buttons. A turntable ring did this by hand, but Scott found it
+  made the cube busy, so it was taken out.
 - A middle slice (M or S) carries the centers off the up-down axis, and the
   solver only knows cubes with yellow on top. So lessons, practice and Solve
   Along switch middle slices off (`slices: false` on the Stage): the drag that
@@ -214,11 +215,11 @@ saw the old tip see the new one.
 | `js/cube.js` | Cube model: moves, parsing, pieces, scrambles, validation. No DOM. |
 | `js/solver.js` | Beginner solver that only uses the lesson recipes. No DOM. |
 | `js/gestures.js` | The named moves and their keys, and spotting them in turns made by hand. |
-| `js/dragmap.js` | Pointer path to move: row drag, center twist, two-finger twist, turntable, and where hint arrows go. No DOM. |
+| `js/dragmap.js` | Pointer path to move: row drag, center twist, two-finger twist. (Its turntable and hint-arrow helpers are unused now.) No DOM. |
 | `js/voices.js` | The strings table, three voices. |
 | `js/i18n.js` | Current voice, `t()`, and in-place refresh. |
 | `js/sound.js` | Web Audio sound effects. |
-| `js/cube3d.js` | Three.js cube: animated turns, dragging, hint arrows, turntable, spotlight, trails. |
+| `js/cube3d.js` | Three.js cube: animated turns, dragging, spotlight (dimmed stickers keep a ring of their real color), and the animated pink trail, the only arrow drawn on the cube. |
 | `js/pics.js`, `js/hands.js` | SVG cube pictures and hand cartoons. |
 | `js/stage.js` | Cube + net + coach bubble + camera gizmo + gesture pad, used by every page. |
 | `js/lessons.js` | The seven lessons. |

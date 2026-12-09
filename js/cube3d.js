@@ -5,7 +5,6 @@
 //   a sticker        its row or column turns, locked to one direction
 //   a center sticker that face spins; the center is a twist knob
 //   two fingers      twisting spins the face under them, sliding moves the camera
-//   the ring         the turntable under the cube turns the whole cube (y)
 //   empty space      moves the camera
 // Whatever is grabbed follows the finger, and on release it snaps and the move
 // is handed to onHand so it goes through the same path as a button press.
@@ -20,6 +19,7 @@ const BODY = 0x23212b;
 const INK = 0x2b2a33;
 const QUARTER = Math.PI / 2;
 const GRAY = new THREE.Color('#bdb6aa');
+const DIM_RIM = 0.96; // a dimmed sticker's color ring, as a scale of the highlight rim
 
 function roundedSquare(size, r) {
   const h = size / 2, s = new THREE.Shape();
@@ -235,33 +235,6 @@ export class Cube3D {
       document.fonts?.ready.then(() => { tex.needsUpdate = true; });
     }
 
-    // The turntable under the cube. Four-way symmetric, so snapping it back
-    // after a quarter turn doesn't show.
-    const tableTex = canvasTexture(512, 512, (c, w) => {
-      const px = w / (TABLE.outer * 2 + 0.2), mid = w / 2;
-      c.translate(mid, mid);
-      c.beginPath(); c.arc(0, 0, TABLE.outer * px, 0, Math.PI * 2); c.arc(0, 0, TABLE.inner * px, 0, Math.PI * 2, true);
-      c.fillStyle = '#f6ead0'; c.fill('evenodd');
-      c.strokeStyle = '#2b2a33'; c.lineWidth = 5;
-      for (const r of [TABLE.outer, TABLE.inner]) { c.beginPath(); c.arc(0, 0, r * px - (r === TABLE.outer ? 3 : -3), 0, Math.PI * 2); c.stroke(); }
-      // Little chevrons pointing both ways round, so it reads as something you spin.
-      const r = ((TABLE.outer + TABLE.inner) / 2) * px;
-      c.lineWidth = 7; c.lineCap = 'round'; c.lineJoin = 'round';
-      for (let q = 0; q < 4; q++) {
-        c.save(); c.rotate((q * Math.PI) / 2 + Math.PI / 4); c.translate(0, r);
-        for (const d of [-1, 1]) { c.beginPath(); c.moveTo(d * 18, -11); c.lineTo(d * 31, 0); c.lineTo(d * 18, 11); c.stroke(); }
-        c.beginPath(); c.arc(0, 0, 4, 0, Math.PI * 2); c.fillStyle = '#2b2a33'; c.fill();
-        c.restore();
-      }
-    });
-    const size = TABLE.outer * 2 + 0.2;
-    this.table = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: tableTex, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide }));
-    this.table.rotation.x = -Math.PI / 2;
-    this.table.position.y = TABLE.y;
-    this.tableSpin = new THREE.Group(); // turns with the cube while a y move is under way
-    this.tableSpin.add(this.table);
-    this.table.visible = hands;
-    this.scene.add(this.tableSpin);
 
     this.trail = new THREE.Group();
     this.hintBox = new THREE.Group();
@@ -427,9 +400,6 @@ export class Cube3D {
       this.pivot.quaternion.setFromAxisAngle(cur.axis, cur.from + (cur.angle - cur.from) * e);
       if (p >= 1) this.#finish();
     }
-    // The turntable rides along with a whole-cube turn, then is back where it began.
-    const turning = this.current ? (this.current.back ? this.current.base : this.current.m[0]) : this.grab?.base;
-    if (turning === 'y') this.tableSpin.quaternion.copy(this.pivot.quaternion); else this.tableSpin.quaternion.identity();
     if (this.target) {
       this.yaw += (this.target.yaw - this.yaw) * 0.18;
       this.pitch += (this.target.pitch - this.pitch) * 0.18;
@@ -445,7 +415,7 @@ export class Cube3D {
     });
     // Pulse the highlighter.
     const pulse = 0.5 + 0.5 * Math.sin(t / 220);
-    for (const s of this.stickers) if (s.rim.visible) s.rim.scale.setScalar(1 + pulse * 0.07);
+    for (const s of this.stickers) if (s.rim.visible && !s.dimmed) s.rim.scale.setScalar(1 + pulse * 0.07);
     for (const g of this.ghosts) if (g.visible) g.material.opacity = 0.55 + pulse * 0.45;
     // Some phones never fire ResizeObserver after the first layout. Check the box every frame.
     if (this.needsResize || !this.size || this.size[0] !== this.el.clientWidth || this.size[1] !== this.el.clientHeight) this.#resize();
@@ -457,7 +427,7 @@ export class Cube3D {
       this.seenYaw = this.yaw; this.seenPitch = this.pitch;
       this.onView(this.yaw, this.pitch);
     }
-    this.#drawHint(t);
+    this.#animateTrail(t);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -543,9 +513,15 @@ export class Cube3D {
     this.stickers.forEach((s, i) => {
       c.set(COLOR_HEX[this.state[i]]);
       const isCenter = i % 9 === 4;
-      if (dim && !focusSet.has(i) && !litSet.has(i) && !isCenter) c.lerp(GRAY, 0.8);
+      const dimmed = dim && !focusSet.has(i) && !litSet.has(i) && !isCenter;
+      // A dimmed sticker goes gray but keeps a ring of its real color, so you
+      // can still tell red from orange without it shouting.
+      s.rim.material.color.set(dimmed ? c : SPOT);
+      if (dimmed) c.lerp(GRAY, 0.82);
       s.mesh.material.color.copy(c);
-      s.rim.visible = focusSet.has(i);
+      s.dimmed = dimmed;
+      s.rim.visible = focusSet.has(i) || dimmed;
+      if (dimmed) s.rim.scale.setScalar(DIM_RIM);
       this.ghosts[i].visible = homeSet.has(i);
     });
     this.#drawTrail(trail && focus.length ? piecePath(this.state, focus[0], trail) : []);
@@ -553,6 +529,7 @@ export class Cube3D {
 
   #drawTrail(pts) {
     for (const o of [...this.trail.children]) { o.geometry.dispose(); this.trail.remove(o); }
+    this.trailAnim = null;
     if (pts.length < 2) return;
     const mat = (this.trailMat ??= new THREE.MeshBasicMaterial({ color: SPOT, transparent: true, opacity: 0.9, depthTest: false }));
     // Float the trail a little outside the cube so it reads as a path, not a crack.
@@ -566,6 +543,21 @@ export class Cube3D {
     tip.position.copy(end);
     tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
     for (const o of [tube, start, tip]) { o.renderOrder = 5; this.trail.add(o); }
+    this.trailAnim = { tube, tip, curve, count: tube.geometry.index.count, step: 6 * 8, t0: null };
+  }
+
+  // The pink arrow draws itself from the piece to where it ends up, then holds
+  // for a beat and starts over. It's the only arrow on the cube.
+  #animateTrail(t) {
+    const a = this.trailAnim;
+    if (!a || !this.trail.children.length) return;
+    a.t0 ??= t;
+    const DRAW = 1100, HOLD = 900;
+    const p = Math.min(1, ((t - a.t0) % (DRAW + HOLD)) / DRAW);
+    const e = 1 - Math.pow(1 - p, 2);
+    a.tube.geometry.setDrawRange(0, Math.max(a.step, Math.round((a.count * e) / a.step) * a.step));
+    a.tip.position.copy(a.curve.getPointAt(e));
+    a.tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), a.curve.getTangentAt(e).normalize());
   }
 
   #resize() {
@@ -677,7 +669,7 @@ export class Cube3D {
       const slop = touch ? TUNING.slopTouch : TUNING.slopMouse;
       // Not on the cube? The turntable ring is the next thing to grab, with a
       // little extra room round it for thumbs. Anything else is the camera.
-      const ring = this.hands && !hit ? this.#table(x, y) : null;
+      const ring = null; // the turntable is gone (too busy); Turn cube is a button
       const onRing = ring && ring.r > TABLE.inner - 0.1 && ring.r < TABLE.outer + 0.3;
       if (!hit && !onRing) { mode = 'orbit'; return; }
       mode = null;
