@@ -4,6 +4,7 @@
 // All wording comes from js/voices.js through t()/el(), so the voice picker
 // can swap it in place. Pages that build text on the fly redraw on onVoice().
 
+import './diag.js'; // first, so it catches errors from everything below
 import { solved, apply, same, parse, randomScramble, validate, pieceStickers, isSolved, COLOR_HEX, COLOR_NAMES, pieceAt } from './cube.js';
 import { solve, toUnits, practiceState, stepDone, STEPS } from './solver.js';
 import { GESTURES, turnWords, gestureFor } from './gestures.js';

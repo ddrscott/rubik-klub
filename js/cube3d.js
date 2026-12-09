@@ -2,6 +2,7 @@
 // so the picture can never drift away from the model.
 
 import * as THREE from 'three';
+import { diag } from './diag.js';
 import { STICKERS, MOVE_DEFS, inLayer, move as applyMove, parse, COLOR_HEX, pieceStickers, slotStickers, findPiece } from './cube.js';
 
 export const SPOT = '#FF3DAE'; // the highlighter color. Not a cube color on purpose.
@@ -61,10 +62,41 @@ export class Cube3D {
     this.current = null;
     this.speed = 1;
 
-    const renderer = (this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }));
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Phones (Scott's Android in particular) have drawn a blank three.js canvas
+    // with MSAA on or a high-performance GPU request, so touch devices get
+    // neither. Desktop keeps the smooth edges.
+    const touch = !matchMedia('(pointer: fine)').matches;
+    let renderer;
+    try {
+      renderer = this.renderer = new THREE.WebGLRenderer({ antialias: !touch, alpha: true, powerPreference: 'default' });
+    } catch (err) {
+      this.failed = true;
+      diag.error('WebGL renderer failed: ' + (err?.message || err));
+      el.innerHTML = '<div class="cube-fail">This browser won\'t draw the 3D cube.<br><small>Try another browser, or add <b>?diag=1</b> to the address and send Scott a screenshot.</small></div>';
+      // Hand back a stand-in so the rest of the page keeps working without a picture.
+      const self = this;
+      return new Proxy(this, {
+        get(t, k) {
+          if (k === 'busy') return false;
+          if (k in t && typeof t[k] !== 'function') return t[k];
+          return (...a) => { if (k === 'setState') self.state = a[0].slice(); return Promise.resolve(); };
+        },
+      });
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, touch ? 1.5 : 2));
     el.appendChild(renderer.domElement);
     renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault(); // lets the browser give the context back
+      diag.error('WebGL context lost');
+      el.classList.add('cube-lost');
+    });
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      diag.log('WebGL context restored');
+      el.classList.remove('cube-lost');
+      this.#recolor();
+    });
+    diag.track(this);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
     this.root = new THREE.Group();
@@ -145,6 +177,7 @@ export class Cube3D {
   }
 
   dispose() {
+    diag.untrack(this);
     this.alive = false;
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
@@ -236,6 +269,9 @@ export class Cube3D {
     const pulse = 0.5 + 0.5 * Math.sin(t / 220);
     for (const s of this.stickers) if (s.rim.visible) s.rim.scale.setScalar(1 + pulse * 0.07);
     for (const g of this.ghosts) if (g.visible) g.material.opacity = 0.55 + pulse * 0.45;
+    // Some phones never fire ResizeObserver after the first layout. Check the box every frame.
+    if (this.needsResize || !this.size || this.size[0] !== this.el.clientWidth || this.size[1] !== this.el.clientHeight) this.#resize();
+    if (!Number.isFinite(this.yaw) || !Number.isFinite(this.pitch)) { this.yaw = this.home.yaw; this.pitch = this.home.pitch; }
     const r = 13.5 / this.zoom, cp = Math.cos(this.pitch);
     this.camera.position.set(r * Math.sin(this.yaw) * cp, r * Math.sin(this.pitch), r * Math.cos(this.yaw) * cp);
     this.camera.lookAt(0, -0.1, 0);
@@ -277,7 +313,12 @@ export class Cube3D {
   }
 
   #resize() {
-    const w = this.el.clientWidth || 300, h = this.el.clientHeight || 300;
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    // Android can report a 0 x 0 box mid-layout. A NaN aspect draws nothing,
+    // silently, so keep the last good size and let the next frame try again.
+    if (!(w > 0 && h > 0)) { this.needsResize = true; return; }
+    this.needsResize = false;
+    this.size = [w, h];
     this.renderer.setSize(w, h, false);
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';

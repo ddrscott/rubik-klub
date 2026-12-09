@@ -329,3 +329,11 @@ nav a.here { background: var(--y); border-color: var(--ink); }
   #volume { width: 60px; }
   .cheat-steps li { flex-wrap: wrap; }
 }
+
+/* Mobile WebGL safety net. The root claims "light dark" so Chromium's forced
+   dark mode leaves the canvas alone; the page and its controls stay light. */
+:root { color-scheme: light dark; }
+body, select, input, button, textarea { color-scheme: light; }
+.cube-fail { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; font-weight: 600; color: var(--ink); }
+.cube-lost::after { content: 'The cube took a nap. Reload the page to wake it up.'; position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; font-weight: 600; background: rgba(255,255,255,.85); }
+.diag-panel { position: fixed; left: 0; right: 0; bottom: 0; max-height: 45vh; overflow: auto; margin: 0; padding: 8px; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; background: rgba(20,20,28,.92); color: #b7f5c4; z-index: 9999; }

@@ -156,6 +156,16 @@ python3 -m http.server 5317   # then open http://localhost:5317/
 node --test tests/   # cube model and solver tests
 ```
 
+## Phones
+
+The renderer follows the recipe that fixed blank three.js canvases on Scott's
+Android phone (Vivaldi): no MSAA and a default GPU request on touch devices, a
+capped pixel ratio, a guard against 0 x 0 layout boxes, context-loss handling,
+and `color-scheme: light dark` on the root so forced dark mode leaves the
+canvas alone. If the cube still won't draw on a phone, open
+`https://askscottpierce.com/rubik-klub/?diag=1` and screenshot the panel at
+the bottom: GPU, canvas sizes, draw calls, and errors (`js/diag.js`).
+
 ## Deploy
 
 It's an assets-only Cloudflare Worker named `rubik`, attached to the
