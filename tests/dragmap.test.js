@@ -1,10 +1,10 @@
-// Synthetic pointer paths through js/dragmap.js: straight drags, swirls, and
-// wobbles that should do nothing. A small fake camera stands in for three.js.
+// Synthetic pointer paths through js/dragmap.js: rows and columns (however the
+// thumb arcs), center twists, two fingers, the turntable, and the dead zone. A small fake camera stands in for three.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as C from '../js/cube.js';
-import { Drag, TableDrag, TABLE, pickSticker, pickTable, hintFor, TUNING } from '../js/dragmap.js';
+import { Drag, TwoFinger, TableDrag, TABLE, pickSticker, pickTable, hintFor, TUNING } from '../js/dragmap.js';
 import { GESTURES, spotGesture, handProgress, hintAt } from '../js/gestures.js';
 
 const NORMALS = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
@@ -44,9 +44,9 @@ const inPlane = (n) => {
 };
 
 // Run screen points through a Drag, `ms` apart, and let go `rest` ms after the last one.
-function run(cam, sticker, pts, { ms = 16, rest = 200, tuning } = {}) {
+function run(cam, sticker, pts, { ms = 16, rest = 200, tuning, slices } = {}) {
   let t = 0;
-  const d = new Drag({ pos: sticker.pos, normal: sticker.normal, project: cam.project, x: pts[0][0], y: pts[0][1], t, tuning });
+  const d = new Drag({ pos: sticker.pos, normal: sticker.normal, project: cam.project, x: pts[0][0], y: pts[0][1], t, tuning, slices });
   const seen = [];
   for (const p of pts.slice(1)) { t += ms; seen.push(d.move(p[0], p[1], t)); }
   return { ...d.end(t + rest), seen };
@@ -60,23 +60,25 @@ function straight(cam, sticker, dir, units, steps = 24, wobble = 0) {
     return cam.project(add(add(a, dir, units * s), side, wobble * Math.sin(s * Math.PI * 4)));
   });
 }
-// A swirl on a face: around its center at radius r, `sweep` radians, right-handed about the normal.
-function swirl(cam, n, r, startAngle, sweep, steps = 40) {
+// A circle on a face around its center: radius r, `sweep` radians, right-handed about the normal.
+// The path starts on the center sticker and runs out to the circle first, the way a finger would.
+function twist(cam, n, r, startAngle, sweep, steps = 40) {
   const [u, v] = inPlane(n);
   const [uu, vv] = dot(cross(u, v), n) > 0 ? [u, v] : [v, u];
   const c = n.map((x) => x * 1.5);
-  return Array.from({ length: steps + 1 }, (_, i) => {
-    const a = startAngle + (sweep * i) / steps;
-    return cam.project(add(add(c, uu, r * Math.cos(a)), vv, r * Math.sin(a)));
-  });
+  const at = (rad, a) => cam.project(add(add(c, uu, rad * Math.cos(a)), vv, rad * Math.sin(a)));
+  const out = Array.from({ length: 8 }, (_, i) => at((r * i) / 7, startAngle));
+  return [...out, ...Array.from({ length: steps }, (_, i) => at(r, startAngle + (sweep * (i + 1)) / steps))];
 }
+const centerOf = (n) => ({ pos: n, normal: n });
+const isCenter = (s) => s.pos.filter((c) => c === 0).length === 2;
 const stickerAt = (pos, normal) => ({ pos, normal });
 // Where the cube model says sticker (pos, normal) goes when `move` is made.
 const label = Array.from({ length: 54 }, (_, i) => i);
 const indexOf = (pos, normal) => C.STICKERS.findIndex((s) => s.pos.join() === pos.join() && s.normal.join() === normal.join());
 const lands = (move, pos, normal) => C.STICKERS[C.apply(label, move).indexOf(indexOf(pos, normal))];
 
-test('a ray picks the sticker it hits', () => {
+test('a ray picks the sticker it hits, and the center has a fat target for thumbs', () => {
   const hit = pickSticker([0.9, 0.1, 10], [0, 0, -1]);
   assert.deepEqual([hit.face, hit.pos, hit.normal], [2, [1, 0, 1], [0, 0, 1]]);
   assert.deepEqual(pickSticker([0, 10, -1.2], [0, -1, 0]).pos, [0, 1, -1]);
@@ -87,38 +89,44 @@ test('a ray picks the sticker it hits', () => {
   for (const s of C.STICKERS) {
     if (dot(s.normal, cam.eye) <= 0) continue;
     const target = add(s.pos, s.normal, 0.5);
-    const got = pickSticker(cam.eye, add(target, cam.eye, -1));
-    assert.deepEqual([got.pos, got.normal], [s.pos, s.normal]);
+    for (const knob of [TUNING.knobMouse, TUNING.knobTouch]) {
+      const got = pickSticker(cam.eye, add(target, cam.eye, -1), knob);
+      assert.deepEqual([got.pos, got.normal], [s.pos, s.normal]);
+    }
   }
+  // Just past the center sticker's edge: the neighbor for a mouse, still the knob for a thumb.
+  assert.deepEqual(pickSticker([0.55, 0.2, 10], [0, 0, -1], TUNING.knobMouse).pos, [1, 0, 1]);
+  assert.deepEqual(pickSticker([0.55, 0.2, 10], [0, 0, -1], TUNING.knobTouch).pos, [0, 0, 1]);
+  assert.deepEqual(pickSticker([0.55, 0.7, 10], [0, 0, -1], TUNING.knobTouch).pos, [1, 1, 1], 'only near the middle');
+  assert.equal(TUNING.knobTouch * 2, 1.2, 'the thumb target is 40% of the face (1.2 of 3 cubies)');
 });
 
-test('straight drags turn the slice under the finger, on every face, both ways', () => {
+test('straight drags turn the row or column under the finger, on every face, both ways', () => {
   let checked = 0;
   for (const n of NORMALS) {
     const cam = lookingAt(n);
-    for (const s of C.STICKERS.filter((x) => x.normal.join() === n.join())) {
+    for (const s of C.STICKERS.filter((x) => x.normal.join() === n.join() && !isCenter(x))) {
       for (const dir of inPlane(n)) {
-        const r = run(cam, s, straight(cam, s, dir, 2.1));
+        const r = run(cam, s, straight(cam, s, dir, 2.3));
         assert.equal(r.mode, 'slice', `${s.pos} on ${n} toward ${dir}`);
         assert.match(r.move, /^[URFDLBMES]'?$/, 'a quarter turn');
         // The model agrees: the grabbed sticker rides a quarter turn toward
         // `dir`, which carries it round the corner onto the face `dir` points at.
         const axis = cross(n, dir);
         assert.equal(dot(C.MOVE_DEFS[r.base].axis, axis) !== 0, true, 'axis is normal x drag');
-        const went = lands(r.move, s.pos, n);
-        assert.deepEqual(went.normal, dir, `${r.move}: sticker ${s.pos} on ${n} dragged toward ${dir}`);
-        // Middle stickers give middle slices, outer stickers give face turns.
+        assert.deepEqual(lands(r.move, s.pos, n).normal, dir, `${r.move}: sticker ${s.pos} on ${n} dragged toward ${dir}`);
+        // Middle edge stickers give middle slices, outer stickers give face turns.
         assert.equal('MES'.includes(r.base), dot(axis, s.pos) === 0);
         checked++;
       }
     }
   }
-  assert.equal(checked, 54 * 4);
+  assert.equal(checked, 48 * 4);
 });
 
 test('the moves you would expect from the starting view', () => {
   const cam = camera(HOME);
-  const drag = (pos, normal, dir, units = 2.1) => run(cam, stickerAt(pos, normal), straight(cam, stickerAt(pos, normal), dir, units)).move;
+  const drag = (pos, normal, dir, units = 2.3) => run(cam, stickerAt(pos, normal), straight(cam, stickerAt(pos, normal), dir, units)).move;
   const F = [0, 0, 1], U = [0, 1, 0], R = [1, 0, 0];
   assert.equal(drag([1, 0, 1], F, [0, 1, 0]), 'R', 'right column of the front, pushed up');
   assert.equal(drag([1, 0, 1], F, [0, -1, 0]), "R'");
@@ -126,151 +134,190 @@ test('the moves you would expect from the starting view', () => {
   assert.equal(drag([0, 1, 1], F, [1, 0, 0]), "U'");
   assert.equal(drag([-1, 0, 1], F, [0, -1, 0]), 'L', 'left column pulled down');
   assert.equal(drag([0, -1, 1], F, [1, 0, 0]), 'D', 'bottom row pushed right');
-  assert.equal(drag([0, 0, 1], F, [0, 1, 0]), "M'", 'middle column pushed up');
-  assert.equal(drag([0, 0, 1], F, [1, 0, 0]), 'E', 'middle row pushed right');
-  assert.equal(drag([0, 1, 0], U, [1, 0, 0]), 'S', 'middle of the top pushed right');
+  assert.equal(drag([0, 1, 1], F, [0, -1, 0]), 'M', 'middle column, grabbed by its top sticker, pulled down');
+  assert.equal(drag([-1, 0, 1], F, [1, 0, 0]), 'E', 'middle row, grabbed by its left sticker, pushed right');
+  assert.equal(drag([-1, 1, 0], U, [1, 0, 0]), 'S', 'middle row of the top pushed right');
   assert.equal(drag([1, 1, 0], U, [0, 0, 1]), "R'", 'right column of the top pulled toward you');
+  // The front face turns without touching the front: push the row or column next to it.
+  assert.equal(drag([1, 1, 1], R, [0, -1, 0]), 'F', 'front column of the right side pulled down');
+  assert.equal(drag([1, 0, 1], R, [0, 1, 0]), "F'");
+  assert.equal(drag([-1, 1, 1], U, [1, 0, 0]), 'F', 'front row of the top pushed right');
   assert.equal(drag([1, 0, -1], R, [0, 1, 0]), 'B', 'back column of the right side pushed up');
-  assert.equal(drag([1, 0, 1], R, [0, 1, 0]), "F'", 'front column of the right side pushed up');
   assert.equal(drag([1, 1, 1], F, [0, 1, 0], 4.1), 'R2', 'a long push is a half turn');
+});
+
+test('nothing moves inside the dead zone, and the layer starts from rest at its edge', () => {
+  const cam = camera(HOME), s = stickerAt([1, 0, 1], [0, 0, 1]);
+  const [x, y] = cam.project(add(s.pos, s.normal, 0.5));
+  for (const slop of [TUNING.slopMouse, TUNING.slopTouch]) {
+    const d = new Drag({ pos: s.pos, normal: s.normal, project: cam.project, x, y, tuning: { slop } });
+    for (let px = 1; px < slop; px++) assert.deepEqual(d.move(x, y - px, px), { mode: 'none', base: null, turn: 0 }, `${px}px of ${slop}`);
+    const first = d.move(x, y - slop - 0.5, 99);
+    assert.equal(first.base, 'R');
+    assert.ok(Math.abs(first.turn) < 0.02, 'no jump as it wakes up');
+    assert.ok(d.move(x, y - slop - 40, 120).turn > 0.2);
+  }
+  assert.equal(TUNING.slopTouch, 16);
+  assert.equal(TUNING.slopMouse, 8);
+  // The same goes for a center twist.
+  const c = new Drag({ pos: [0, 0, 1], normal: [0, 0, 1], project: cam.project, x: 200, y: 200, tuning: { slop: 16 } });
+  assert.equal(c.kind, 'spin', 'it knows what it is from the start');
+  assert.equal(c.move(210, 205, 5).base, null);
+  // A tap or a jittery press does nothing at all.
+  const jitter = Array.from({ length: 30 }, (_, i) => [x + 4 * Math.sin(i * 1.7), y + 4 * Math.cos(i * 2.3)]);
+  const r = run(cam, s, jitter, { tuning: { slop: 16 } });
+  assert.deepEqual([r.move, r.base], [null, null]);
 });
 
 test('the layer follows the finger, then snaps or springs back', () => {
   const cam = camera(HOME), s = stickerAt([1, 0, 1], [0, 0, 1]), up = [0, 1, 0];
   const r = run(cam, s, straight(cam, s, up, 1.0));
-  // Live: the turn grows steadily while dragging.
   const turns = r.seen.filter((x) => x.base).map((x) => x.turn);
   assert.ok(turns.length > 10 && turns.every((v, i) => i === 0 || v > turns[i - 1]), 'grows as the finger moves');
-  assert.ok(Math.abs(r.turn - 1.0 / TUNING.unitsPerQuarter) < 0.08, `one cubie of drag is half a quarter turn, got ${r.turn}`);
   // Slow drags: under half a quarter springs back, over half commits.
   assert.equal(run(cam, s, straight(cam, s, up, 0.8)).move, null);
   assert.equal(run(cam, s, straight(cam, s, up, 0.8)).base, 'R', 'it was following R before it sprang back');
-  assert.equal(run(cam, s, straight(cam, s, up, 1.3)).move, 'R');
+  assert.equal(run(cam, s, straight(cam, s, up, 1.4)).move, 'R');
   // A quick short swipe commits a quarter even though it is short.
-  assert.equal(run(cam, s, straight(cam, s, up, 0.5, 6), { ms: 12, rest: 8 }).move, 'R', 'flick');
-  assert.equal(run(cam, s, straight(cam, s, up, 0.5, 6), { ms: 12, rest: 300 }).move, null, 'same swipe, but the finger stopped first');
-  assert.equal(run(cam, s, straight(cam, s, up, 0.5, 40), { ms: 30, rest: 8 }).move, null, 'same distance, slowly');
+  assert.equal(run(cam, s, straight(cam, s, up, 0.6, 6), { ms: 12, rest: 8 }).move, 'R', 'flick');
+  assert.equal(run(cam, s, straight(cam, s, up, 0.6, 6), { ms: 12, rest: 300 }).move, null, 'same swipe, but the finger stopped first');
+  assert.equal(run(cam, s, straight(cam, s, up, 0.6, 40), { ms: 30, rest: 8 }).move, null, 'same distance, slowly');
   // Dragging out and all the way back does nothing.
   const out = straight(cam, s, up, 1.5);
   assert.equal(run(cam, s, [...out, ...out.slice().reverse()]).move, null);
 });
 
-test('swirling on a face spins that face, both ways, on every face', () => {
-  for (const [f, n] of NORMALS.entries()) {
-    const cam = lookingAt(n);
-    const face = C.FACES[f];
-    for (const r of [0.75, 1.0, 1.35]) {
-      for (const start of [0, 1, 2.2, 4]) {
-        // Right-handed about the normal is counterclockwise from outside: the prime move.
-        const sticker = (pts) => pickSticker(cam.eye, add(unproject(cam, n, pts[0]), cam.eye, -1));
-        let pts = swirl(cam, n, r, start, Math.PI / 2 + 0.2);
-        let res = run(cam, sticker(pts), pts);
-        assert.equal(res.mode, 'spin', `${face} r=${r} from ${start}`);
-        assert.equal(res.move, `${face}'`);
-        pts = swirl(cam, n, r, start, -(Math.PI / 2 + 0.2));
-        res = run(cam, sticker(pts), pts);
-        assert.equal(res.move, face, `${face} clockwise r=${r} from ${start}`);
-        pts = swirl(cam, n, r, start, -(Math.PI + 0.2));
-        assert.equal(run(cam, sticker(pts), pts).move, `${face}2`, 'half a circle is a half turn');
+test('an arcing thumb on an edge or corner sticker is still a row turn, never a face spin', () => {
+  // The paths that used to be read as swirls: circles round the face center,
+  // started on every non-center sticker, both ways, a quarter to three quarters round.
+  for (const n of [[0, 0, 1], [0, 1, 0], [1, 0, 0]]) {
+    const cam = camera(HOME);
+    const [u, v] = inPlane(n);
+    const [uu, vv] = dot(cross(u, v), n) > 0 ? [u, v] : [v, u];
+    for (const s of C.STICKERS.filter((x) => x.normal.join() === n.join() && !isCenter(x))) {
+      const a0 = Math.atan2(dot(s.pos, vv), dot(s.pos, uu)), r = Math.hypot(dot(s.pos, uu), dot(s.pos, vv));
+      for (const sweep of [1.6, -1.6, 3, -3, 4.7, -4.7]) {
+        const c = n.map((x) => x * 1.5);
+        const pts = Array.from({ length: 50 }, (_, i) => {
+          const a = a0 + (sweep * i) / 49;
+          return cam.project(add(add(c, uu, r * Math.cos(a)), vv, r * Math.sin(a)));
+        });
+        const res = run(cam, s, pts, { tuning: { slop: TUNING.slopTouch } });
+        const modes = new Set(res.seen.map((x) => x.mode));
+        assert.ok(!modes.has('spin'), `${s.pos} on ${n}, ${sweep} rad: never a spin`);
+        const bases = new Set(res.seen.map((x) => x.base).filter(Boolean));
+        assert.equal(bases.size, 1, 'one layer, locked for the whole drag');
+        assert.notEqual([...bases][0], C.FACES[NORMALS.findIndex((m) => m.join() === n.join())], 'and it is not the face under the thumb');
       }
     }
   }
+  // A thumb sweeping up the right column in a real arc (pivoting at the base of the thumb) is R.
+  const cam = camera(HOME), s = stickerAt([1, -1, 1], [0, 0, 1]);
+  const [x0, y0] = cam.project(add(s.pos, s.normal, 0.5));
+  const pivot = [x0 + 150, y0 + 40], rad = Math.hypot(150, 40), a0 = Math.atan2(-40, -150);
+  const arc = Array.from({ length: 30 }, (_, i) => [pivot[0] + rad * Math.cos(a0 + i * 0.03), pivot[1] + rad * Math.sin(a0 + i * 0.03)]);
+  const res = run(cam, s, arc, { tuning: { slop: TUNING.slopTouch } });
+  assert.equal(res.move, 'R');
+  assert.ok(res.seen.every((x) => x.base === null || x.base === 'R'));
 });
-// The point on a face's plane that projects to a screen point (search by bisection-free algebra:
-// the face plane is flat, so sample two in-plane steps and solve the 2 x 2).
-function unproject(cam, n, p) {
-  const [u, v] = inPlane(n);
-  const c = n.map((x) => x * 1.5);
-  let a = 0, b = 0;
-  for (let k = 0; k < 8; k++) {
-    const at = add(add(c, u, a), v, b), here = cam.project(at);
-    const du = cam.project(add(at, u, 0.01)), dv = cam.project(add(at, v, 0.01));
-    const m = [(du[0] - here[0]) / 0.01, (dv[0] - here[0]) / 0.01, (du[1] - here[1]) / 0.01, (dv[1] - here[1]) / 0.01];
-    const det = m[0] * m[3] - m[1] * m[2], ex = p[0] - here[0], ey = p[1] - here[1];
-    a += (ex * m[3] - ey * m[1]) / det; b += (m[0] * ey - m[2] * ex) / det;
-  }
-  return add(add(c, u, a), v, b);
-}
 
-test('swirls from the starting view: clockwise on screen is the plain move', () => {
+test('grab a center and circle: the face spins, both ways, on every face', () => {
+  for (const [f, n] of NORMALS.entries()) {
+    const cam = lookingAt(n), face = C.FACES[f];
+    for (const r of [0.5, 0.9, 1.4]) {
+      for (const start of [0, 1, 2.2, 4]) {
+        // Right-handed about the normal is counterclockwise from outside: the prime move.
+        let res = run(cam, centerOf(n), twist(cam, n, r, start, Math.PI / 2 + 0.2), { tuning: { slop: 16 } });
+        assert.equal(res.mode, 'spin', `${face} r=${r} from ${start}`);
+        assert.equal(res.move, `${face}'`);
+        assert.ok(res.seen.every((x) => x.base === null || x.base === face), 'only ever that face');
+        res = run(cam, centerOf(n), twist(cam, n, r, start, -(Math.PI / 2 + 0.2)), { tuning: { slop: 16 } });
+        assert.equal(res.move, face, `${face} clockwise r=${r} from ${start}`);
+        assert.equal(run(cam, centerOf(n), twist(cam, n, r, start, -(Math.PI + 0.2))).move, `${face}2`, 'half a circle is a half turn');
+      }
+    }
+  }
+  // From the starting view, clockwise on screen is the plain move.
   const cam = camera(HOME);
   for (const [face, n] of [['F', [0, 0, 1]], ['U', [0, 1, 0]], ['R', [1, 0, 0]]]) {
-    const cw = swirl(cam, n, 1, 0.5, -2);
-    const s = pickSticker(cam.eye, add(unproject(cam, n, cw[0]), cam.eye, -1));
-    // On screen (y down) a path that keeps turning right is clockwise.
+    const cw = twist(cam, n, 1, 0.5, -2).slice(8);
     let bend = 0;
     for (let i = 2; i < cw.length; i++) bend += (cw[i - 1][0] - cw[i - 2][0]) * (cw[i][1] - cw[i - 1][1]) - (cw[i - 1][1] - cw[i - 2][1]) * (cw[i][0] - cw[i - 1][0]);
     assert.ok(bend > 0, 'drawn clockwise on screen');
-    assert.equal(run(cam, s, cw).move, face);
-    assert.equal(run(cam, s, swirl(cam, n, 1, 0.5, 2)).move, `${face}'`);
+    assert.equal(run(cam, centerOf(n), twist(cam, n, 1, 0.5, -2)).move, face);
+    assert.equal(run(cam, centerOf(n), twist(cam, n, 1, 0.5, 2)).move, `${face}'`);
   }
+  // A straight pull out from the center spins nothing: there is no angle in it.
+  const s = centerOf([0, 0, 1]);
+  const res = run(cam, s, straight(cam, s, [1, 0, 0], 1.4));
+  assert.equal(res.move, null);
+  assert.ok(res.seen.every((x) => x.mode !== 'slice' && !'MES'.includes(x.base ?? 'x')), 'and a center never moves a middle slice');
 });
 
-test('a swirl starts as a slice and switches to the face once it curves', () => {
+test('two fingers: a twist spins the face, a slide moves the camera', () => {
   const cam = camera(HOME), n = [0, 0, 1];
-  const pts = swirl(cam, n, 1.2, Math.PI / 2, -2.2, 60); // from the top edge of the front, clockwise
-  const r = run(cam, stickerAt([0, 1, 1], n), pts);
-  const modes = r.seen.map((x) => x.mode);
-  assert.ok(modes.includes('slice'), 'it follows the row first');
-  const flip = modes.indexOf('spin');
-  assert.ok(flip > 0 && modes.slice(flip).every((m) => m === 'spin'), 'once it is a spin it stays a spin');
-  // It switches somewhere between 40 and 70 degrees round.
-  const swept = (2.2 * (flip + 1)) / 60;
-  assert.ok(swept >= TUNING.spinSweep && swept < 1.25, `switched after ${((swept * 180) / Math.PI).toFixed(0)} degrees`);
+  const face = { normal: n, project: cam.project };
+  const c = cam.project([0, 0, 1.5]);
+  const pair = (angle, shift = 0, r = 45) => [[c[0] + shift - r * Math.cos(angle), c[1] - r * Math.sin(angle)], [c[0] + shift + r * Math.cos(angle), c[1] + r * Math.sin(angle)]];
+  const go = (frames, opts = {}) => {
+    let t = 0;
+    const two = new TwoFinger({ a: frames[0][0], b: frames[0][1], t, face, ...opts });
+    const seen = frames.slice(1).map(([a, b]) => two.move(a, b, (t += 16)));
+    return { ...two.end(t + 200), seen, two };
+  };
+  // Twisting clockwise on screen (angles grow, y is down) with the midpoint still: F.
+  let r = go(Array.from({ length: 30 }, (_, i) => pair(i * 0.03)));
+  assert.equal(r.mode, 'twist');
   assert.equal(r.move, 'F');
+  const lock = r.seen.findIndex((x) => x.mode === 'twist');
+  assert.ok(r.seen.slice(0, lock).every((x) => x.base === null), 'nothing moves until it is sure');
+  assert.ok((lock + 1) * 0.03 > TUNING.twistAngle && lock * 0.03 <= TUNING.twistAngle + 0.03, 'sure after 15 degrees');
+  assert.equal(go(Array.from({ length: 30 }, (_, i) => pair(-i * 0.03))).move, "F'");
+  // 40 degrees of wrist is enough, because the face turns faster than the fingers.
+  assert.equal(go(Array.from({ length: 24 }, (_, i) => pair((i * 0.7) / 23))).move, 'F');
+  assert.equal(go(Array.from({ length: 24 }, (_, i) => pair((i * 0.35) / 23))).move, null, '20 degrees springs back');
+  // Sliding together: the camera. It stays the camera even if the fingers twist later.
+  r = go([...Array.from({ length: 20 }, (_, i) => pair(0, i * 3)), ...Array.from({ length: 20 }, (_, i) => pair(i * 0.05, 57))]);
+  assert.equal(r.mode, 'orbit');
+  assert.equal(r.move, null);
+  assert.ok(r.seen.every((x) => x.base === null));
+  const locked = r.seen.findIndex((x) => x.mode === 'orbit');
+  assert.ok((locked + 1) * 3 > TUNING.twistPan && locked * 3 <= TUNING.twistPan + 3, 'after 24px');
+  // Twist first, then drift: still a twist.
+  r = go([...Array.from({ length: 12 }, (_, i) => pair(i * 0.03)), ...Array.from({ length: 30 }, (_, i) => pair(0.33 + i * 0.03, i * 3))]);
+  assert.equal(r.mode, 'twist');
+  // A little of both at once: whichever crosses its line first.
+  assert.equal(go(Array.from({ length: 30 }, (_, i) => pair(i * 0.03, i * 1))).mode, 'twist');
+  assert.equal(go(Array.from({ length: 30 }, (_, i) => pair(i * 0.005, i * 3))).mode, 'orbit');
+  // Not on the cube: the camera, straight away.
+  assert.equal(new TwoFinger({ a: [0, 0], b: [50, 0], face: null }).mode, 'orbit');
+  // On the top face, seen at a slant, a clockwise twist is still U.
+  const top = { normal: [0, 1, 0], project: cam.project }, tc = cam.project([0, 1.5, 0]);
+  let t = 0;
+  const two = new TwoFinger({ a: [tc[0] - 40, tc[1]], b: [tc[0] + 40, tc[1]], face: top });
+  for (let i = 1; i < 30; i++) two.move([tc[0] - 40 * Math.cos(i * 0.04), tc[1] - 40 * Math.sin(i * 0.04)], [tc[0] + 40 * Math.cos(i * 0.04), tc[1] + 40 * Math.sin(i * 0.04)], (t += 16));
+  assert.equal(two.end(t + 200).move, 'U');
 });
 
-test('a sloppy, off-center swirl still spins the face', () => {
-  const cam = camera(HOME), n = [0, 0, 1];
-  const c = cam.project([0.25, 0.2, 1.5]); // the circle's middle is a quarter cubie off the face's
-  const px = Math.hypot(...cam.project([1, 0, 1.5]).map((v, i) => v - cam.project([0, 0, 1.5])[i]));
-  for (const dir of [1, -1]) {
-    const pts = Array.from({ length: 60 }, (_, i) => {
-      const a = 2 + (dir * i * 2.6) / 59, r = px * (1 + 0.1 * Math.sin(i * 0.8));
-      return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
-    });
-    const s = pickSticker(cam.eye, add(unproject(cam, n, pts[0]), cam.eye, -1));
-    const r = run(cam, s, pts);
-    assert.equal(r.mode, 'spin');
-    assert.match(r.move, dir > 0 ? /^F2?$/ : /^F['2]$/, 'screen angles grow clockwise, so +1 is the plain move');
-  }
-});
-
-test('straight drags never turn into face spins', () => {
+test('lessons can switch the middle slices off', () => {
   const cam = camera(HOME);
+  let off = 0, on = 0;
   for (const n of [[0, 0, 1], [0, 1, 0], [1, 0, 0]]) {
-    for (const s of C.STICKERS.filter((x) => x.normal.join() === n.join())) {
+    for (const s of C.STICKERS.filter((x) => x.normal.join() === n.join() && !isCenter(x))) {
       for (const dir of inPlane(n)) {
-        for (const wobble of [0, 0.06, -0.06, 0.1, -0.1]) {
-          // Along an edge row a straight drag sweeps 90 degrees round the
-          // center, and through the middle it sweeps 180. Neither is a swirl.
-          const r = run(cam, s, straight(cam, s, dir, 2.4, 30, wobble));
-          assert.equal(r.mode, 'slice', `${s.pos} on ${n} toward ${dir}, wobble ${wobble}`);
-          assert.ok(r.seen.every((x) => x.mode !== 'spin'));
-        }
+        const pts = straight(cam, s, dir, 2.3);
+        const free = run(cam, s, pts), lesson = run(cam, s, pts, { slices: false });
+        if ('MES'.includes(free.base)) {
+          // The drag that would have moved a middle slice does nothing at all.
+          assert.equal(lesson.move, null, `${s.pos} on ${n} toward ${dir}`);
+          assert.ok(lesson.seen.every((x) => x.base === null), 'no layer even starts to move');
+          off++;
+        } else { assert.equal(lesson.move, free.move); on++; }
       }
     }
   }
-});
-
-test('short wobbly drags do nothing', () => {
-  const cam = camera(HOME), s = stickerAt([0, 1, 1], [0, 0, 1]);
-  const [x, y] = cam.project(add(s.pos, s.normal, 0.5));
-  // A tap.
-  assert.equal(run(cam, s, [[x, y], [x + 1, y], [x + 1, y + 1]]).move, null);
-  // A jittery press that never gets past the slop.
-  const jitter = Array.from({ length: 30 }, (_, i) => [x + 4 * Math.sin(i * 1.7), y + 4 * Math.cos(i * 2.3)]);
-  const r = run(cam, s, jitter);
-  assert.equal(r.move, null);
-  assert.equal(r.base, null, 'no layer ever moved');
-  // A little circle scribbled on one sticker: bigger than the slop, but it goes nowhere.
-  const scribble = Array.from({ length: 50 }, (_, i) => [x + 14 * Math.sin(i / 4), y + 14 - 14 * Math.cos(i / 4)]);
-  assert.equal(run(cam, s, scribble).move, null);
-  // A slow nudge of a third of a cubie.
-  assert.equal(run(cam, s, straight(cam, s, [1, 0, 0], 0.35, 20), { ms: 30 }).move, null);
-  // A wobbly back-and-forth that ends near where it began.
-  const wob = Array.from({ length: 40 }, (_, i) => [x + 26 * Math.sin(i / 6), y + 5 * Math.sin(i / 2)]);
-  assert.equal(run(cam, s, [...wob, [x + 3, y]]).move, null);
+  assert.equal(off, 3 * 4 * 2, 'each middle edge sticker, both ways along its slice');
+  assert.equal(on, 3 * 8 * 4 - off);
 });
 
 test('spinning the turntable turns the whole cube', () => {
@@ -294,33 +341,31 @@ test('spinning the turntable turns the whole cube', () => {
   assert.equal(new TableDrag({ angle: 0 }).end().move, null, 'a tap does nothing');
 });
 
-test('hint arrows point the way the drag would go', () => {
+test('hint arrows show a row or column to push, and pushing it makes the move', () => {
   const cam = camera(HOME);
-  // Every single turn: build the hint, then actually drag it and get the move back.
-  for (const base of 'URFDLB') {
+  for (const base of 'URFDLBMES') {
     for (const suffix of ['', "'", '2']) {
       const move = base + suffix;
       const h = hintFor(move, cam.eye);
+      assert.equal(h.kind, 'line', `${move}: a row or column, not a twist`);
       assert.ok(dot(h.normal, cam.eye) > 0, `${move}: the arrow is on a face you can see`);
       assert.equal(h.twice, suffix === '2');
-      if (h.kind === 'line') {
-        const s = stickerAt(h.from, h.normal);
-        const got = run(cam, s, straight(cam, s, h.dir, suffix === '2' ? 4.1 : 2.1)).move;
-        assert.equal(got, move, `dragging the ${move} arrow`);
-      } else {
-        assert.equal(h.kind, 'arc');
-        const pts = swirl(cam, h.normal, 1, 1, -h.turn * (suffix === '2' ? Math.PI + 0.2 : Math.PI / 2 + 0.2));
-        const s = pickSticker(cam.eye, add(unproject(cam, h.normal, pts[0]), cam.eye, -1));
-        assert.equal(run(cam, s, pts).move, move, `swirling the ${move} arrow`);
-      }
+      const s = stickerAt(h.from, h.normal);
+      assert.ok(!isCenter(s), 'it never starts on a center, which would be a twist');
+      assert.equal(run(cam, s, straight(cam, s, h.dir, suffix === '2' ? 4.1 : 2.3)).move, move, `dragging the ${move} arrow`);
     }
   }
-  assert.equal(hintFor('F', cam.eye).kind, 'arc', 'the face you are looking at gets a swirl');
-  assert.equal(hintFor('R', cam.eye).kind, 'line');
   assert.deepEqual(hintFor('R', cam.eye).normal, [0, 0, 1], 'R is shown on the front');
   assert.deepEqual(hintFor('R', cam.eye).dir, [0, 1, 0], 'pointing up');
   assert.deepEqual(hintFor('U', cam.eye).dir, [-1, 0, 0], 'U is the top row of the front, pointing left');
-  assert.equal(hintFor('B', cam.eye).kind, 'line', 'the back is hidden, so drag its column on a side you can see');
+  // The front is turned from the side next to it, like gripping a real cube.
+  assert.deepEqual(hintFor('F', cam.eye).normal, [1, 0, 0], 'F is shown on the right side');
+  assert.deepEqual(hintFor('F', cam.eye).dir, [0, -1, 0], 'its front column, pulled down');
+  assert.deepEqual(hintFor('B', cam.eye).normal, [1, 0, 0], 'the back is hidden, so its column on the right side');
+  // Looking straight at a face, no neighbor is in view, so the arrow is a twist on its center.
+  const flat = hintFor("F'", [0, 0, 1]);
+  assert.deepEqual([flat.kind, flat.turn], ['arc', -1]);
+  assert.equal(run(camera([0.01, 0.01, 1]), centerOf([0, 0, 1]), twist(camera([0.01, 0.01, 1]), [0, 0, 1], 1, 1, 1.8)).move, "F'");
   assert.equal(hintFor('y', cam.eye).kind, 'ring');
   assert.equal(hintFor("y'", cam.eye).turn, -1);
 });

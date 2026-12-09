@@ -1,16 +1,18 @@
 // The 3D cube. Stickers are recolored from the cube state after every turn,
 // so the picture can never drift away from the model.
 //
-// Hands: drag a sticker in a line to turn its slice, swirl on a face to spin
-// it (js/dragmap.js decides which). Dragging empty space, or two fingers
-// anywhere, moves the camera. The cube sits on a turntable ring; dragging the
-// ring turns the whole cube (y). Whatever is grabbed follows the finger, and on
-// release it snaps and the move is handed to onHand so it goes through the same
-// path as a button press.
+// Hands (js/dragmap.js decides what a touch means, by where it starts):
+//   a sticker        its row or column turns, locked to one direction
+//   a center sticker that face spins; the center is a twist knob
+//   two fingers      twisting spins the face under them, sliding moves the camera
+//   the ring         the turntable under the cube turns the whole cube (y)
+//   empty space      moves the camera
+// Whatever is grabbed follows the finger, and on release it snaps and the move
+// is handed to onHand so it goes through the same path as a button press.
 
 import * as THREE from 'three';
 import { diag } from './diag.js';
-import { Drag, TableDrag, TABLE, pickSticker, pickTable, hintFor } from './dragmap.js';
+import { Drag, TwoFinger, TableDrag, TABLE, TUNING, pickSticker, pickTable, hintFor } from './dragmap.js';
 import { STICKERS, MOVE_DEFS, inLayer, move as applyMove, parse, COLOR_HEX, pieceStickers, slotStickers, findPiece } from './cube.js';
 
 export const SPOT = '#FF3DAE'; // the highlighter color. Not a cube color on purpose.
@@ -94,12 +96,14 @@ function arcArrow(r, a0, a1, heads, fat = 0) {
 }
 
 export class Cube3D {
-  constructor(el, { state, yaw = 0.62, pitch = 0.48, labels = true, zoom = 1, onTurn = null, onHand = null, onView = null, hands = true } = {}) {
+  constructor(el, { state, yaw = 0.62, pitch = 0.48, labels = true, zoom = 1, onTurn = null, onHand = null, onView = null, hands = true, slices = true } = {}) {
     this.el = el;
     this.onTurn = onTurn; // called as each turn starts animating: (move, ms)
     this.onHand = onHand; // called when a drag commits a move: (move). The listener is expected to play() it.
     this.onView = onView; // called when the camera moves: (yaw, pitch)
     this.hands = hands;
+    this.slices = slices; // false: dragging a middle slice (M, E, S) does nothing
+    this.knob = { hover: -1, held: -1, flash: 0 }; // which center sticker's twist ring is lit
     this.grab = null; // the drag in progress, if it started on a sticker
     this.handoff = null;
     this.hint = { move: null, key: '', group: null };
@@ -177,6 +181,29 @@ export class Cube3D {
       rim.visible = false;
       this.cubies.get(s.pos.join(',')).add(rim, mesh);
       return { mesh, rim };
+    });
+
+    // Twist rings on the six centers: grab a center and circle to spin its face.
+    // Faint all the time, bright under the mouse or a finger.
+    const knobTex = canvasTexture(128, 128, (c) => {
+      c.translate(64, 64);
+      c.strokeStyle = c.fillStyle = '#2b2a33'; c.lineWidth = 9; c.lineCap = 'round';
+      for (const turn of [0, Math.PI]) {
+        c.save(); c.rotate(turn);
+        c.beginPath(); c.arc(0, 0, 38, -2.5, -0.75); c.stroke();
+        c.rotate(-0.75); c.translate(38, 0);
+        c.beginPath(); c.moveTo(-15, -6); c.lineTo(15, -6); c.lineTo(0, 17); c.closePath(); c.fill();
+        c.restore();
+      }
+    });
+    this.knobs = STICKERS.map((s, i) => {
+      if (i % 9 !== 4 || !hands) return null;
+      const n = new THREE.Vector3(...s.normal);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.66), new THREE.MeshBasicMaterial({ map: knobTex, transparent: true, opacity: 0.25, depthWrite: false }));
+      m.position.copy(n).multiplyScalar(0.497);
+      m.lookAt(n.clone().multiplyScalar(2));
+      this.cubies.get(s.pos.join(',')).add(m);
+      return m;
     });
 
     // Dashed outlines that mark a home slot. They stay put while layers turn.
@@ -408,6 +435,14 @@ export class Cube3D {
       this.pitch += (this.target.pitch - this.pitch) * 0.18;
       if (Math.abs(this.target.yaw - this.yaw) + Math.abs(this.target.pitch - this.pitch) < 0.002) this.target = null;
     }
+    // Twist rings: bright on the center being pointed at or held, and on all of
+    // them for a moment after the first touch, so the knobs get noticed.
+    this.knobs.forEach((k, i) => {
+      if (!k) return;
+      const f = (i / 9) | 0;
+      const want = f === this.knob.held || f === this.knob.hover ? 0.95 : t < this.knob.flash ? 0.7 : 0.25;
+      k.material.opacity += (want - k.material.opacity) * 0.2;
+    });
     // Pulse the highlighter.
     const pulse = 0.5 + 0.5 * Math.sin(t / 220);
     for (const s of this.stickers) if (s.rim.visible) s.rim.scale.setScalar(1 + pulse * 0.07);
@@ -549,11 +584,11 @@ export class Cube3D {
     this.camera.updateProjectionMatrix();
   }
 
-  #pick(x, y) {
+  #pick(x, y, knob) {
     const [w, h] = this.size ?? [0, 0];
     if (!w || !h) return null;
     this.ray.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, 1 - (y / h) * 2), this.camera);
-    return pickSticker(this.ray.ray.origin.toArray(), this.ray.ray.direction.toArray());
+    return pickSticker(this.ray.ray.origin.toArray(), this.ray.ray.direction.toArray(), knob);
   }
 
   #table(x, y) {
@@ -566,6 +601,7 @@ export class Cube3D {
   // Let go of a drag without making a move, instantly.
   #dropGrab() {
     this.grab = null;
+    this.knob.held = -1;
     if (!this.current) this.#emptyPivot();
   }
 
@@ -578,8 +614,13 @@ export class Cube3D {
       if (!at || (!g.base && Math.hypot(x - g.start[0], y - g.start[1]) < g.slop)) return;
       r = g.drag.move(at.angle, t);
     } else r = g.drag.move(x, y, t);
+    this.#follow(g, r);
+  }
+
+  // Put the layer a drag is holding where the drag says it is.
+  #follow(g, r) {
     if (r.base !== g.base) {
-      // The drag changed its mind (nothing -> slice, or slice -> face spin): swap layers.
+      // The drag left the dead zone and picked its layer.
       this.#emptyPivot();
       g.base = r.base;
       if (r.base) { this.#layer(r.base); g.axis = new THREE.Vector3(...MOVE_DEFS[r.base].axis); }
@@ -591,6 +632,7 @@ export class Cube3D {
   #release(t, cancelled) {
     const g = this.grab;
     this.grab = null;
+    this.knob.held = -1;
     const r = g.drag.end(t);
     if (!r.base) return;
     const from = -r.turn * QUARTER;
@@ -604,19 +646,35 @@ export class Cube3D {
   }
 
   #pointers(dom) {
-    const pts = new Map(); // pointers that are down -> where they were last
-    let mode = null; // 'orbit' (camera) or 'grab' (a sticker)
+    const pts = new Map(); // pointers that are down -> where they are, in canvas px
+    let mode = null; // 'orbit' (camera), 'grab' (one finger on the cube or ring), 'two' (two fingers)
+    let two = null; // the two-finger gesture, while it is deciding or twisting
     const local = (e) => { const r = dom.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const projector = () => {
+      const v = new THREE.Vector3(), [w, h] = this.size;
+      return (p) => { v.set(p[0], p[1], p[2]).project(this.camera); return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h]; };
+    };
     dom.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      pts.set(e.pointerId, [e.clientX, e.clientY]);
+      const [x, y] = local(e);
+      pts.set(e.pointerId, [x, y]);
       try { dom.setPointerCapture(e.pointerId); } catch { /* a pointer that is already gone */ }
       this.target = null;
-      // Two fingers anywhere move the camera, even if the first one grabbed a sticker.
-      if (pts.size > 1) { if (this.grab) this.#dropGrab(); mode = 'orbit'; return; }
-      const [x, y] = local(e);
-      const hit = this.hands ? this.#pick(x, y) : null;
-      const slop = e.pointerType === 'mouse' ? 8 : 12;
+      const touch = e.pointerType !== 'mouse';
+      if (this.hands && !this.knob.flash) this.knob.flash = performance.now() + 1800;
+      if (pts.size > 2) return;
+      if (pts.size === 2) {
+        // A second finger: whatever the first one was doing is off. Twisting
+        // spins the face under the two of them; sliding moves the camera.
+        if (this.grab) this.#dropGrab();
+        const [a, b] = [...pts.values()];
+        const hit = this.hands ? this.#pick((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) : null;
+        two = new TwoFinger({ a, b, t: e.timeStamp, face: hit ? { normal: hit.normal, project: projector() } : null });
+        mode = 'two';
+        return;
+      }
+      const hit = this.hands ? this.#pick(x, y, touch ? TUNING.knobTouch : TUNING.knobMouse) : null;
+      const slop = touch ? TUNING.slopTouch : TUNING.slopMouse;
       // Not on the cube? The turntable ring is the next thing to grab, with a
       // little extra room round it for thumbs. Anything else is the camera.
       const ring = this.hands && !hit ? this.#table(x, y) : null;
@@ -625,26 +683,50 @@ export class Cube3D {
       mode = null;
       if (!this.#settle()) return; // a played move is mid-turn: wait for it
       if (hit) {
-        const v = new THREE.Vector3(), [w, h] = this.size;
-        const project = (p) => { v.set(p[0], p[1], p[2]).project(this.camera); return [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h]; };
-        this.grab = { id: e.pointerId, base: null, drag: new Drag({ pos: hit.pos, normal: hit.normal, project, x, y, t: e.timeStamp, tuning: { slop } }) };
+        this.grab = { id: e.pointerId, base: null, drag: new Drag({ pos: hit.pos, normal: hit.normal, project: projector(), x, y, t: e.timeStamp, tuning: { slop }, slices: this.slices }) };
+        if (this.grab.drag.kind === 'spin') this.knob.held = hit.face;
       } else this.grab = { id: e.pointerId, base: null, table: true, start: [x, y], slop, drag: new TableDrag({ angle: ring.angle, t: e.timeStamp }) };
       mode = 'grab';
     });
     dom.addEventListener('pointermove', (e) => {
       const last = pts.get(e.pointerId);
-      if (!last) return;
-      pts.set(e.pointerId, [e.clientX, e.clientY]);
-      if (mode === 'orbit') this.orbitBy((e.clientX - last[0]) / pts.size, (e.clientY - last[1]) / pts.size);
-      else if (mode === 'grab' && this.grab?.id === e.pointerId) this.#dragTo(...local(e), e.timeStamp);
+      const [x, y] = local(e);
+      if (!last) {
+        // Just the mouse passing over: light the twist ring it is on.
+        if (e.pointerType === 'mouse' && this.hands) {
+          const hit = this.#pick(x, y, TUNING.knobMouse);
+          this.knob.hover = hit && hit.pos.filter((c) => c === 0).length === 2 ? hit.face : -1;
+        }
+        return;
+      }
+      pts.set(e.pointerId, [x, y]);
+      if (mode === 'orbit') this.orbitBy((x - last[0]) / pts.size, (y - last[1]) / pts.size);
+      else if (mode === 'grab' && this.grab?.id === e.pointerId) this.#dragTo(x, y, e.timeStamp);
+      else if (mode === 'two' && two && pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        const was = two.mode;
+        const r = two.move(a, b, e.timeStamp);
+        if (r.mode === 'twist') {
+          // It just became a twist: take hold of the face, if the cube is free.
+          if (was !== 'twist') { if (this.#settle()) this.grab = { two: true, base: null, drag: two }; else two.mode = 'orbit'; }
+          if (this.grab?.two) this.#follow(this.grab, r);
+        } else if (r.mode === 'orbit') this.orbitBy((x - last[0]) / 2, (y - last[1]) / 2);
+      }
     });
     const up = (e) => {
       if (!pts.delete(e.pointerId)) return;
-      if (this.grab?.id === e.pointerId) this.#release(e.timeStamp, e.type === 'pointercancel');
+      if (mode === 'two') {
+        // One of the two lifted. A twist snaps; a camera move carries on with the finger that is left.
+        const orbiting = two?.mode === 'orbit';
+        if (this.grab?.two) this.#release(e.timeStamp, e.type === 'pointercancel');
+        two = null;
+        mode = orbiting && pts.size ? 'orbit' : null;
+      } else if (this.grab && this.grab.id === e.pointerId) this.#release(e.timeStamp, e.type === 'pointercancel');
       if (!pts.size) mode = null;
     };
     dom.addEventListener('pointerup', up);
     dom.addEventListener('pointercancel', up);
+    dom.addEventListener('pointerleave', () => { this.knob.hover = -1; });
     dom.addEventListener('dblclick', (e) => { if (!this.hands || !this.#pick(...local(e))) this.resetView(); });
   }
 }

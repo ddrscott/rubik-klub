@@ -260,7 +260,7 @@ function lesson(arg) {
   let plan = [], ptr = 0, part = 0, from = S, coachOn = false, won = false;
   const lost = [];
   const stage = new Stage($('#p-stage'), {
-    state: S, pad: L.pad, faces: !!L.faces,
+    state: S, pad: L.pad, faces: !!L.faces, slices: false,
     onMove: (st, info) => {
       const seq = plan[ptr] ? quarters(plan[ptr].moves) : [];
       const k = seq.length ? progress(from, seq, st.state) : -1;
@@ -362,7 +362,7 @@ function solvePage() {
   let part = 0, from = S;
   const lost = [];
   const stage = new Stage($('#s-stage'), {
-    state: S, pad: [],
+    state: S, pad: [], slices: false,
     keys: { ArrowRight: () => { stop(); next(); }, ArrowLeft: () => back(), ' ': () => toggle() },
     onMove: (st, info) => { if (info.hand) byHand(info); },
   });

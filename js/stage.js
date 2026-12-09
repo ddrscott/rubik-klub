@@ -11,7 +11,7 @@ import { sound } from './sound.js';
 
 const FACE_TURNS = ['F', "F'", 'R', "R'", 'L', "L'", 'B', "B'"];
 const keyLabel = (g) => g.keyLabel ?? g.key.toUpperCase();
-const TIP_KEY = 'rubik-drag-tip'; // set once the "drag a row" tip has been seen
+const TIP_KEY = 'rubik-drag-tip-2'; // set once the "drag a row" tip has been seen. Bump it when the controls change.
 const tipSeen = () => { try { return !!localStorage.getItem(TIP_KEY); } catch { return true; } };
 const QUARTERS = (m) => (m.endsWith('2') ? 2 : m.endsWith("'") ? 3 : 1);
 const GIZMO_FACES = ['top', 'right', 'front', 'bottom', 'left', 'back']; // same order as the cube's U R F D L B
@@ -26,6 +26,7 @@ export function gestureButton(id, { tag = 'button', cls = 'gbtn' } = {}) {
 
 export class Stage {
   // opts: state, pad:[gesture ids], faces:bool, net:bool, keys:{key: fn} extra shortcuts,
+  //   slices:false          dragging a middle slice does nothing (pages whose solver needs yellow on top)
   //   onMove(stage, info)   every move. info.hand is true for a single turn made by dragging the
   //                         cube, and info.named is the gesture those drags just finished, if any.
   constructor(root, opts) {
@@ -60,6 +61,7 @@ export class Stage {
     const gizmoCube = root.querySelector('.gizmo-cube');
     this.cube = new Cube3D(root.querySelector('.cube-canvas'), {
       state: this.state,
+      slices: this.opts.slices !== false,
       onTurn: (m, ms) => sound.turn(m, ms),
       // A turn made by dragging is a real move: same path as a button press.
       onHand: (m) => this.do(m, { user: true, hand: true }),
@@ -177,7 +179,7 @@ export class Stage {
   }
 
   #tipDone() {
-    try { localStorage.setItem(TIP_KEY, '1'); } catch { /* private mode: fine */ }
+    try { localStorage.setItem(TIP_KEY, '1'); localStorage.removeItem('rubik-drag-tip'); } catch { /* private mode: fine */ }
     this.el.querySelector('.hand-tip')?.remove();
   }
 

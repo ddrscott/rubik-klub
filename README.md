@@ -103,14 +103,24 @@ the price of using only a few recipes.
 
 ### Hands on the cube
 
-A real cube doesn't have buttons, so the cube on screen works like one.
+A real cube doesn't have buttons, so the cube on screen works like one. What a
+touch means is settled by **where it starts**, never by the shape of the path.
+(The first version guessed "swirl" from how curved the drag was. Thumbs draw
+arcs when they mean lines, so on a phone it spun faces by accident and moved a
+row before every spin.)
 
 | Do this | And this happens |
 |---------|------------------|
-| Drag a sticker in a line | Its row or column turns. A middle sticker turns the middle slice (M, E, S). |
-| Swirl around a face | That face spins. |
+| Drag any sticker except a center | Its row or column turns. Never a face spin, however much the thumb arcs. A middle edge sticker turns the middle slice (M, E, S). |
+| Grab a center sticker and circle | That face spins. The center is a twist knob, marked with a faint ring that lights up under the mouse or a finger. |
+| Twist two fingers on a face (touch) | That face spins. |
 | Drag the ring under the cube | The whole cube turns (Turn cube, `y`). |
-| Drag the little cube in the corner, or empty space, or two fingers anywhere | The camera moves. Nothing on the cube changes. Tap the little cube to put the camera back. |
+| Drag the little cube in the corner, or empty space, or slide two fingers | The camera moves. Nothing on the cube changes. Tap the little cube to put the camera back. |
+
+Every face can be turned with a plain row drag, the way you'd grip a real
+cube: the front turns by pushing the front column of the right side, or the
+front row of the top. Hint arrows always show that route. The center twist is
+the other way to do it, not the only way.
 
 Whatever you grab follows your finger, then snaps to the nearest quarter turn
 when you let go, with the click landing as it seats. A dragged turn is a real
@@ -123,20 +133,22 @@ All the deciding happens in `js/dragmap.js`, which has no DOM and no three.js
 in it (`tests/dragmap.test.js` feeds it made-up pointer paths). The numbers
 live in `TUNING` at the top of that file:
 
-- **Nothing happens** until the pointer has moved 8 px (mouse) or 12 px (touch).
-- **Straight drag.** The drag is compared with the face's two directions as
-  they look on screen, and the closer one wins. The axis is face normal x drag
-  direction, and the cubie under the finger picks the layer. Two cubie-widths
-  of drag is a quarter turn. Come back to where you started and it lets go, so
-  you can push off another way.
-- **Swirl.** A drag turns into a face spin once it has swept 40 degrees around
-  the face's center, is at least 0.6 cubie-widths long, bulges away from the
-  center, and is clearly not a line: either it strays 0.2 cubie-widths from its
-  own chord, or it strays 0.08 and stays closer to a circle than to a line. A
-  tidy swirl switches after about 45 degrees and a sloppy, off-center one after
-  60 to 75. A line through the middle of a face sweeps 180 degrees without
-  being a circle, so passing within 0.3 of the center starts the count over.
-  Until the switch, the row under the finger follows along and then drops back.
+- **Dead zone.** Nothing moves or locks until the pointer has gone 8 px
+  (mouse) or 16 px (touch). The layer then starts from rest, with no jump.
+- **Row or column.** At the edge of the dead zone the drag is compared, once,
+  with the face's two directions as they look on screen. The closer one wins
+  and is locked for the rest of the drag; only motion along it counts. The
+  axis is face normal x that direction, and the cubie under the finger picks
+  the layer. Two cubie-widths of drag is a quarter turn.
+- **Center twist.** A drag that starts on a center is a face spin from the
+  first pixel. The face follows the finger's angle around the face's center
+  (angles within 0.25 cubie-widths of it are skipped as noise). On touch the
+  center's hit target is padded to 40% of the face (0.6 cubie-widths each way
+  instead of 0.5).
+- **Two fingers.** If the line between them turns 15 degrees before their
+  midpoint has moved 24 px, it's a twist of the face under the midpoint.
+  Otherwise it's the camera. Whichever comes first is locked. The face turns
+  1.5 times as far as the fingers, because wrists don't do 90 degrees.
 - **Letting go.** It snaps to the nearest quarter turn, so less than half a
   quarter springs back. A flick (2.5 quarter turns a second or faster, with at
   least 0.12 of a turn made) is worth an extra 0.4, which is how a short quick
@@ -147,11 +159,15 @@ Two things worth knowing:
 - Whole-cube turns can't be made by dragging a sticker, which is why the
   turntable ring exists. Without it a lesson can't be finished by hand.
 - A middle slice (M or S) carries the centers off the up-down axis, and the
-  solver only knows cubes with yellow on top. Lessons and Solve Along notice,
-  say so, and point an arrow at the turn that puts it back.
+  solver only knows cubes with yellow on top. So lessons, practice and Solve
+  Along switch middle slices off (`slices: false` on the Stage): the drag that
+  would have moved one does nothing. It doesn't fall back to a neighboring
+  layer, because a column you didn't touch moving would be the bigger
+  surprise. The Righty Toy and the home page keep them.
 
 The first visit shows a one-time tip about all this, remembered in
-`rubik-drag-tip`.
+`rubik-drag-tip-2`. Bump the number when the controls change so people who
+saw the old tip see the new one.
 
 ### Keyboard
 
@@ -189,7 +205,7 @@ The first visit shows a one-time tip about all this, remembered in
   every line the solver can say exists in all three voices.
 - localStorage keys all start with `rubik-`, because the site shares its
   origin with other apps: `rubik-voice`, `rubik-sound`, `rubik-stars`,
-  `rubik-drag-tip`.
+  `rubik-drag-tip-2`.
 
 ### Files
 
@@ -198,7 +214,7 @@ The first visit shows a one-time tip about all this, remembered in
 | `js/cube.js` | Cube model: moves, parsing, pieces, scrambles, validation. No DOM. |
 | `js/solver.js` | Beginner solver that only uses the lesson recipes. No DOM. |
 | `js/gestures.js` | The named moves and their keys, and spotting them in turns made by hand. |
-| `js/dragmap.js` | Pointer path to move: straight drag, swirl, turntable, and where hint arrows go. No DOM. |
+| `js/dragmap.js` | Pointer path to move: row drag, center twist, two-finger twist, turntable, and where hint arrows go. No DOM. |
 | `js/voices.js` | The strings table, three voices. |
 | `js/i18n.js` | Current voice, `t()`, and in-place refresh. |
 | `js/sound.js` | Web Audio sound effects. |
