@@ -258,8 +258,7 @@ routes, with no workers.dev URL. `scripts/deploy.sh` runs the tests, copies the 
 The `/rubik-klub` prefix is hard-coded in only two places: `wrangler.jsonc` and
 `scripts/deploy.sh`. The app itself uses relative paths only. Its localStorage
 keys start with `rubik-` because the origin is shared with other apps.
-Analytics: Cloudflare Web Analytics is injected zone-wide, and Plausible is
-tagged in `index.html`.
+Analytics: Cloudflare Web Analytics is injected zone-wide; the app has no analytics code.
 
 ## License
 
